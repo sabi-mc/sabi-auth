@@ -86,27 +86,30 @@ public final class SabiAuthFabric implements ModInitializer {
             handler.addTask(new AuthTask(nonce));
         });
 
-        ServerConfigurationNetworking.registerGlobalReceiver(Response.TYPE, (payload, context) -> {
-            ServerConfigurationPacketListenerImpl handler = context.networkHandler();
-            byte[] nonce = PENDING.remove(handler);   // one answer per challenge: no replays
-            String name = handler.getOwner().name();  // from the server's own login, never from the client
-            SabiAuth.Result result;
-            try {
-                result = nonce == null ? SabiAuth.Result.BAD_SIGNATURE
-                        : SabiAuth.authenticate(store, name, nonce, payload.publicKey(), payload.signature(), true);
-            } catch (IOException e) {
-                LOG.error("Sabi Auth: can't save key store", e);
-                handler.disconnect(Component.literal("Sabi Auth: server error, tell the admin."));
-                return;
-            }
-            LOG.info("Sabi Auth: {} -> {}", name, result);
-            switch (result) {
-                case OK, REGISTERED -> handler.completeTask(AuthTask.TYPE);
-                case KEY_MISMATCH -> handler.disconnect(Component.literal(
-                        "This name is registered with another key. If you reinstalled the game, ask the admin to reset your key."));
-                case NOT_REGISTERED -> handler.disconnect(Component.literal("Not registered on this server."));
-                case BAD_SIGNATURE -> handler.disconnect(Component.literal("Sabi Auth: invalid signature."));
-            }
-        });
+        // Receivers run on the Netty thread; config tasks belong to the server thread.
+        ServerConfigurationNetworking.registerGlobalReceiver(Response.TYPE, (payload, context) ->
+                context.server().execute(() -> handleResponse(context.networkHandler(), payload)));
+    }
+
+    private void handleResponse(ServerConfigurationPacketListenerImpl handler, Response payload) {
+        byte[] nonce = PENDING.remove(handler);   // one answer per challenge: no replays
+        String name = handler.getOwner().name();  // from the server's own login, never from the client
+        SabiAuth.Result result;
+        try {
+            result = nonce == null ? SabiAuth.Result.BAD_SIGNATURE
+                    : SabiAuth.authenticate(store, name, nonce, payload.publicKey(), payload.signature(), true);
+        } catch (IOException e) {
+            LOG.error("Sabi Auth: can't save key store", e);
+            handler.disconnect(Component.literal("Sabi Auth: server error, tell the admin."));
+            return;
+        }
+        LOG.info("Sabi Auth: {} -> {}", name, result);
+        switch (result) {
+            case OK, REGISTERED -> handler.completeTask(AuthTask.TYPE);
+            case KEY_MISMATCH -> handler.disconnect(Component.literal(
+                    "This name is registered with another key. If you reinstalled the game, ask the admin to reset your key."));
+            case NOT_REGISTERED -> handler.disconnect(Component.literal("Not registered on this server."));
+            case BAD_SIGNATURE -> handler.disconnect(Component.literal("Sabi Auth: invalid signature."));
+        }
     }
 }

@@ -10,6 +10,9 @@ sourceSets.main.java.srcDir '../common/src/main/java'
 
 loom {
 	splitEnvironmentSourceSets()
+	// Dev client joins the dev server straight away: runServer, then runClient.
+	// Own run dir, so client and server don't fight over logs/latest.log.
+	runs { client { runDir 'run-client'; programArgs '--quickPlayMultiplayer', 'localhost:25565', '--username', 'SabiDev' } }
 	mods {
 		sabiauth {
 			sourceSet sourceSets.main

@@ -6,6 +6,7 @@
 	"description": "Passwordless key-based login for offline-mode servers (Ed25519 challenge-response). Needed on both client and server.",
 	"authors": ["4bit33"],
 	"license": "MIT",
+	"icon": "assets/sabiauth/icon.png",
 	"environment": "*",
 	"accessWidener": "sabiauth.accesswidener",
 	"mixins": ["sabiauth.mixins.json"],

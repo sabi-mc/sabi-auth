@@ -1,0 +1,3 @@
+accessWidener v2 named
+# Show "confirm in Discord" on the vanilla connect screen while the key waits for approval.
+accessible method net/minecraft/client/gui/screens/ConnectScreen updateStatus (Lnet/minecraft/network/chat/Component;)V

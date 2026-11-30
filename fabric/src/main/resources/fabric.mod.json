@@ -7,6 +7,7 @@
 	"authors": ["4bit33"],
 	"license": "MIT",
 	"environment": "*",
+	"accessWidener": "sabiauth.accesswidener",
 	"entrypoints": {
 		"main": ["dev.sabi.auth.fabric.SabiAuthFabric"],
 		"client": ["dev.sabi.auth.fabric.SabiAuthFabricClient"]

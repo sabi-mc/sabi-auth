@@ -8,6 +8,8 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.networking.v1.ClientConfigurationNetworking;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ConnectScreen;
+import net.minecraft.network.chat.Component;
 
 /** Client side: answers the server's challenge with this install's key (created on first launch). */
 public final class SabiAuthFabricClient implements ClientModInitializer {
@@ -26,5 +28,13 @@ public final class SabiAuthFabricClient implements ClientModInitializer {
             byte[] signature = SabiAuth.sign(key.getPrivate(), name, payload.nonce());
             context.responseSender().sendPacket(new SabiAuthFabric.Response(key.getPublic().getEncoded(), signature));
         });
+
+        // The server holds us on the connect screen until the key is approved in Discord: say so there.
+        ClientConfigurationNetworking.registerGlobalReceiver(SabiAuthFabric.Waiting.TYPE, (payload, context) ->
+                Minecraft.getInstance().execute(() -> {
+                    if (Minecraft.getInstance().screen instanceof ConnectScreen screen) {
+                        screen.updateStatus(Component.literal(payload.message()));
+                    }
+                }));
     }
 }

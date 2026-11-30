@@ -11,13 +11,16 @@ import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 import java.util.Properties;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Collections;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.function.Consumer;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerConfigurationConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerConfigurationNetworking;
@@ -63,6 +66,14 @@ public final class SabiAuthFabric implements ModInitializer {
         @Override public Type<Response> type() { return TYPE; }
     }
 
+    /** Server -> client: shown on the connect screen while the key waits for approval. */
+    public record Waiting(String message) implements CustomPacketPayload {
+        public static final Type<Waiting> TYPE = new Type<>(Identifier.fromNamespaceAndPath("sabiauth", "waiting"));
+        public static final StreamCodec<FriendlyByteBuf, Waiting> CODEC =
+                StreamCodec.composite(ByteBufCodecs.stringUtf8(256), Waiting::message, Waiting::new);
+        @Override public Type<Waiting> type() { return TYPE; }
+    }
+
     record AuthTask(byte[] nonce) implements ConfigurationTask {
         static final Type TYPE = new Type("sabiauth:auth");
         @Override public void start(Consumer<Packet<?>> sender) {
@@ -75,6 +86,12 @@ public final class SabiAuthFabric implements ModInitializer {
     private static final Map<ServerConfigurationPacketListenerImpl, byte[]> PENDING =
             Collections.synchronizedMap(new WeakHashMap<>());
 
+    /** A player held in the configuration phase until their pending key is approved (no rejoin needed). */
+    record Held(ServerConfigurationPacketListenerImpl handler, long deadline) {}
+    static final long HOLD_MS = 5 * 60_000L;
+    /** Lowercase name -> held connection. Touched from the server thread and the disconnect event. */
+    private static final Map<String, Held> HELD = new ConcurrentHashMap<>();
+
     private KeyStore store;
     /** From config/sabiauth/config.properties: new or changed keys wait for /sabiauth approve (the Discord bot). */
     private boolean requireApproval;
@@ -82,7 +99,20 @@ public final class SabiAuthFabric implements ModInitializer {
     @Override
     public void onInitialize() {
         PayloadTypeRegistry.configurationS2C().register(Challenge.TYPE, Challenge.CODEC);
+        PayloadTypeRegistry.configurationS2C().register(Waiting.TYPE, Waiting.CODEC);
         PayloadTypeRegistry.configurationC2S().register(Response.TYPE, Response.CODEC);
+
+        ServerConfigurationConnectionEvents.DISCONNECT.register((handler, server) ->
+                HELD.values().removeIf(h -> h.handler() == handler));
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            long now = System.currentTimeMillis();
+            HELD.entrySet().removeIf(e -> {
+                if (e.getValue().deadline() > now) return false;
+                e.getValue().handler().disconnect(Component.literal(
+                        "Час на підтвердження вийшов (5 хв).\nПрив'яжи нік у Discord (/link " + e.getKey() + ") і зайди ще раз."));
+                return true;
+            });
+        });
 
         // Also runs on clients: the integrated server (singleplayer/LAN) authenticates the same way.
         Path dir = FabricLoader.getInstance().getConfigDir().resolve("sabiauth");
@@ -178,10 +208,28 @@ public final class SabiAuthFabric implements ModInitializer {
             return 0;
         }
         LOG.info("Sabi Auth: {} {} by {}", action, name, source.getTextName());
+        // A player waiting on the connect screen gets in (approve) or out (deny) right away.
+        if (action.equals("approve") || action.equals("deny")) {
+            Held held = HELD.remove(name.toLowerCase(Locale.ROOT));
+            if (held != null && action.equals("approve")) held.handler().completeTask(AuthTask.TYPE);
+            if (held != null && action.equals("deny")) held.handler().disconnect(Component.literal("Вхід відхилено в Discord."));
+        }
         ServerPlayer online = source.getServer().getPlayerList().getPlayerByName(name);
         if (kick && online != null) online.connection.disconnect(Component.literal("Твій ключ Sabi Auth забанено."));
         source.sendSuccess(() -> Component.literal(done.formatted(name)), true);
         return 1;
+    }
+
+    /** Keep the connection open on the connect screen until approve / deny / timeout (older clients get a kick). */
+    private static void hold(ServerConfigurationPacketListenerImpl handler, String name, String fingerprint) {
+        if (!ServerConfigurationNetworking.canSend(handler, Waiting.TYPE)) {
+            handler.disconnect(Component.literal("Новий ключ чекає підтвердження в Discord (бот Sabi). Підтверди і зайди знову."
+                    + "\nЩе не прив'язав нік? /link " + name + "\n\nКлюч: " + fingerprint));
+            return;
+        }
+        Held old = HELD.put(name.toLowerCase(Locale.ROOT), new Held(handler, System.currentTimeMillis() + HOLD_MS));
+        if (old != null) old.handler().disconnect(Component.literal("Ти зайшов з іншого місця."));
+        ServerConfigurationNetworking.send(handler, new Waiting("Підтверди вхід у Discord (/link " + name + ") · " + fingerprint));
     }
 
     private void handleResponse(ServerConfigurationPacketListenerImpl handler, Response payload) {
@@ -199,10 +247,7 @@ public final class SabiAuthFabric implements ModInitializer {
         LOG.info("Sabi Auth: {} -> {}", name, result);
         switch (result) {
             case OK, REGISTERED -> handler.completeTask(AuthTask.TYPE);
-            case PENDING -> handler.disconnect(Component.literal(
-                    "Новий ключ чекає підтвердження.\nПідтверди вхід у Discord (бот Sabi напише в особисті) і зайди знову.\n"
-                            + "Ще не прив'язав нік? Напиши боту /link " + name + "\n\nКлюч: "
-                            + SabiAuth.fingerprint(payload.publicKey())));
+            case PENDING -> hold(handler, name, SabiAuth.fingerprint(payload.publicKey()));
             case KEY_MISMATCH -> handler.disconnect(Component.literal(
                     "Цей нік зареєстровано з іншим ключем. Перевстановив гру? Попроси адміна скинути ключ."));
             case BAD_SIGNATURE -> handler.disconnect(Component.literal("Sabi Auth: неправильний підпис."));

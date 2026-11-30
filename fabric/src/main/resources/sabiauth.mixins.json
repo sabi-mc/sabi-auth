@@ -1,0 +1,9 @@
+{
+	"required": true,
+	"package": "dev.sabi.auth.fabric.mixin",
+	"compatibilityLevel": "JAVA_21",
+	"mixins": ["RefuseDuplicateLoginMixin"],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

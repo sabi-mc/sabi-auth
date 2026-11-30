@@ -333,16 +333,18 @@ public final class SabiAuthFabric implements ModInitializer {
             handler.disconnect(Component.literal("Онови мод Sabi Auth: потрібна версія з підтвердженням через Discord."));
             return;
         }
+        // Whoever waits first keeps their place: a second login under the same name must not knock them out.
+        if (heldBy(name) != null) {
+            handler.disconnect(Component.literal("З цим ніком уже хтось чекає підтвердження в Discord.\n"
+                    + "Якщо це ти, закрий старе вікно гри або зачекай кілька хвилин."));
+            return;
+        }
         String ip = ip(handler);
         long fromIp = CODES.values().stream().filter(c -> c.handler() != null && ip.equals(c.ip())).count();
         long held = CODES.values().stream().filter(c -> c.handler() != null).count();
-        Map.Entry<String, Code> old = heldBy(name);
-        if (old == null && (held >= MAX_HELD || fromIp >= MAX_HELD_PER_IP)) {
+        if (held >= MAX_HELD || fromIp >= MAX_HELD_PER_IP) {
             handler.disconnect(Component.literal("Забагато входів чекають підтвердження. Спробуй за кілька хвилин."));
             return;
-        }
-        if (old != null && CODES.remove(old.getKey()) != null) {
-            old.getValue().handler().disconnect(Component.literal("Ти зайшов з іншого місця."));
         }
         String code = newCode(new Code(name, key, handler, ip, System.currentTimeMillis() + HOLD_MS));
         ServerConfigurationNetworking.send(handler, new Waiting("Код: " + code + "  ·  напиши боту Sabi в Discord: /link " + code));

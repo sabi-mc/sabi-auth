@@ -8,6 +8,7 @@
 	"license": "MIT",
 	"environment": "*",
 	"accessWidener": "sabiauth.accesswidener",
+	"mixins": ["sabiauth.mixins.json"],
 	"entrypoints": {
 		"main": ["dev.sabi.auth.fabric.SabiAuthFabric"],
 		"client": ["dev.sabi.auth.fabric.SabiAuthFabricClient"]

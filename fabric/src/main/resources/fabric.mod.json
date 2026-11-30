@@ -1,0 +1,20 @@
+{
+	"schemaVersion": 1,
+	"id": "sabiauth",
+	"version": "${version}",
+	"name": "Sabi Auth",
+	"description": "Passwordless key-based login for offline-mode servers (Ed25519 challenge-response). Needed on both client and server.",
+	"authors": ["4bit33"],
+	"license": "MIT",
+	"environment": "*",
+	"entrypoints": {
+		"main": ["dev.sabi.auth.fabric.SabiAuthFabric"],
+		"client": ["dev.sabi.auth.fabric.SabiAuthFabricClient"]
+	},
+	"depends": {
+		"fabricloader": ">=0.18.0",
+		"minecraft": "~1.21.11",
+		"java": ">=21",
+		"fabric-api": "*"
+	}
+}

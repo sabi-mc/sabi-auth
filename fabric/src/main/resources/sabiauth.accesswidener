@@ -1,3 +1,5 @@
 accessWidener v2 named
 # Show "confirm in Discord" on the vanilla connect screen while the key waits for approval.
 accessible method net/minecraft/client/gui/screens/ConnectScreen updateStatus (Lnet/minecraft/network/chat/Component;)V
+# Count waiting connections per IP (anti-spam).
+accessible field net/minecraft/server/network/ServerCommonPacketListenerImpl connection Lnet/minecraft/network/Connection;

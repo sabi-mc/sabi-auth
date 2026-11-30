@@ -33,7 +33,8 @@ public final class SabiAuth {
     private static final byte[] DOMAIN = "sabi-auth/v1\0".getBytes(StandardCharsets.UTF_8);
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    public enum Result { OK, REGISTERED, PENDING, BAD_SIGNATURE, KEY_MISMATCH, BANNED }
+    /** NEEDS_LINK: Discord mode and the server doesn't know this key yet: confirm it once with a code in Discord. */
+    public enum Result { OK, REGISTERED, NEEDS_LINK, BAD_SIGNATURE, KEY_MISMATCH, BANNED }
 
     private SabiAuth() {}
 
@@ -78,14 +79,14 @@ public final class SabiAuth {
         }
     }
 
-    /** Server side: proof of key possession first, then the store (TOFU, or approval if required). */
+    /** Server side: proof of key possession first, then the store (TOFU, or a Discord code for unknown keys). */
     public static Result authenticate(KeyStore store, String name, byte[] nonce,
-                                      byte[] publicKey, byte[] signature, boolean requireApproval) throws IOException {
+                                      byte[] publicKey, byte[] signature, boolean requireDiscord) throws IOException {
         if (!verify(publicKey, name, nonce, signature)) return Result.BAD_SIGNATURE;
-        return store.check(name, publicKey, requireApproval);
+        return store.check(name, publicKey, requireDiscord);
     }
 
-    /** Short, stable id of a public key ("ab12:cd34:ef56"), to show people which key they approve. */
+    /** Short, stable id of a public key ("ab12:cd34:ef56"), to show people which key is which. */
     public static String fingerprint(byte[] publicKey) {
         try {
             String h = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(publicKey), 0, 6);

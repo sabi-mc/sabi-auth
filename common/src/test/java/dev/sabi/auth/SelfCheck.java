@@ -57,22 +57,35 @@ public final class SelfCheck {
         assert !reloaded.unban("Taras");
         assert reloaded.check("Taras", otherPub, false) == OK;
 
-        // approval mode: new name and changed key both wait; approve checks the fingerprint; deny drops
-        String fpPub = SabiAuth.fingerprint(pub), fpOther = SabiAuth.fingerprint(otherPub);
-        assert fpPub.matches("[0-9a-f]{4}:[0-9a-f]{4}:[0-9a-f]{4}") && !fpPub.equals(fpOther);
-        assert reloaded.check("Taras", otherPub, true) == OK;                 // registered key just passes
-        assert reloaded.check("Taras", pub, true) == PENDING;                 // reinstalled game
-        assert reloaded.check("Newbie", pub, true) == PENDING;                // first login
-        assert reloaded.pending().equals(java.util.Map.of("newbie", fpPub, "taras", fpPub));
-        assert new KeyStore(storeFile).pending().size() == 2;                 // persisted
-        assert !reloaded.approve("Taras", fpOther);                           // approver saw another key
-        assert !reloaded.approve("Nobody", null);
-        assert reloaded.approve("Taras", fpPub);
+        // Discord mode. Taras: has key otherPub, no Discord owner (an old player).
+        String fp = SabiAuth.fingerprint(pub);
+        assert fp.matches("[0-9a-f]{4}:[0-9a-f]{4}:[0-9a-f]{4}") && !fp.equals(SabiAuth.fingerprint(otherPub));
+        assert reloaded.check("Taras", otherPub, true) == OK;                 // known key: no code, just in
+        assert reloaded.check("Taras", pub, true) == NEEDS_LINK;              // unknown key needs a code...
+        assert reloaded.check("Newbie", pub, true) == NEEDS_LINK;
+        assert new KeyStore(storeFile).check("Taras", otherPub, true) == OK;  // ...and nothing was stored
+
+        // new player: the code entered in Discord registers the key and makes the name theirs
+        assert reloaded.enroll("Newbie", pub, "111") == KeyStore.Link.OK;
+        assert reloaded.check("newbie", pub, true) == OK && "111".equals(reloaded.discordOf("NEWBIE"));
+        assert reloaded.enroll("Newbie", otherPub, "222") == KeyStore.Link.OTHER_OWNER;   // someone else's Discord
+        assert reloaded.check("Newbie", otherPub, true) == NEEDS_LINK;
+        assert reloaded.enroll("Newbie", otherPub, "111") == KeyStore.Link.OK;            // owner reinstalled
+        assert reloaded.check("Newbie", otherPub, true) == OK && reloaded.check("Newbie", pub, true) == NEEDS_LINK;
+
+        // old player without an owner: a fresh key can't claim the name, only a link from the game can
+        assert reloaded.enroll("Taras", pub, "222") == KeyStore.Link.NEEDS_OLD_KEY;
+        assert reloaded.check("Taras", otherPub, true) == OK;
+        assert reloaded.link("Taras", "333") == KeyStore.Link.OK;
+        assert reloaded.link("Taras", "444") == KeyStore.Link.OTHER_OWNER;
+        assert reloaded.enroll("Taras", pub, "333") == KeyStore.Link.OK;     // now the owner can add a new key
         assert reloaded.check("Taras", pub, true) == OK;
-        assert reloaded.check("Taras", otherPub, true) == PENDING;            // old key is gone now
-        assert reloaded.deny("Taras") && !reloaded.deny("Taras");
-        assert reloaded.deny("Newbie");
-        assert reloaded.pending().isEmpty();
+        assert "111".equals(new KeyStore(storeFile).discordOf("Newbie"));    // persisted
+
+        // admin tools
+        assert reloaded.unlink("Taras") && !reloaded.unlink("Taras");
+        reloaded.register("Admin", pub);
+        assert reloaded.check("Admin", pub, true) == OK && reloaded.discordOf("Admin") == null;
 
         System.out.println("SelfCheck OK");
     }

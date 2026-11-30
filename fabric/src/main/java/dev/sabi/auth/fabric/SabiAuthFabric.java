@@ -1,22 +1,25 @@
 package dev.sabi.auth.fabric;
 
-import com.mojang.brigadier.Command;
 import com.mojang.brigadier.arguments.StringArgumentType;
-import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.context.CommandContext;
 import dev.sabi.auth.KeyStore;
 import dev.sabi.auth.SabiAuth;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.UncheckedIOException;
+import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Locale;
-import java.util.Properties;
-import java.util.concurrent.ConcurrentHashMap;
+import java.security.SecureRandom;
 import java.util.Collections;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
+import java.util.TreeMap;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
@@ -24,7 +27,9 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerConfigurationConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerConfigurationNetworking;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.SharedSuggestionProvider;
@@ -42,8 +47,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Server side. Auth runs as a configuration task: the player is held in the configuration phase
- * (before entering the world) until the signed challenge checks out, otherwise disconnected.
+ * Server side. Every login is an Ed25519 challenge-response, run as a configuration task: the player is held
+ * in the configuration phase (before entering the world) until the signed challenge checks out.
+ * <p>
+ * Discord mode (requireDiscord=true): a key the server doesn't know yet is never trusted on its own. The player
+ * waits on the connect screen with a one-time code; entering it in Discord (the bot calls /sabiauth redeem)
+ * registers that key and binds the name to that Discord account, and the player gets in right away.
  */
 public final class SabiAuthFabric implements ModInitializer {
     static final Logger LOG = LoggerFactory.getLogger("sabiauth");
@@ -66,7 +75,7 @@ public final class SabiAuthFabric implements ModInitializer {
         @Override public Type<Response> type() { return TYPE; }
     }
 
-    /** Server -> client: shown on the connect screen while the key waits for approval. */
+    /** Server -> client: shown on the connect screen while the player waits (the Discord code). */
     public record Waiting(String message) implements CustomPacketPayload {
         public static final Type<Waiting> TYPE = new Type<>(Identifier.fromNamespaceAndPath("sabiauth", "waiting"));
         public static final StreamCodec<FriendlyByteBuf, Waiting> CODEC =
@@ -82,19 +91,22 @@ public final class SabiAuthFabric implements ModInitializer {
         @Override public Type type() { return TYPE; }
     }
 
-    /** Nonce per pending connection; weak keys so dropped connections don't leak. */
-    private static final Map<ServerConfigurationPacketListenerImpl, byte[]> PENDING =
-            Collections.synchronizedMap(new WeakHashMap<>());
+    /** A one-time code. With a handler: a new key waiting on the connect screen. Without: an in-game link code. */
+    record Code(String name, byte[] key, ServerConfigurationPacketListenerImpl handler, String ip, long deadline) {}
 
-    /** A player held in the configuration phase until their pending key is approved (no rejoin needed). */
-    record Held(ServerConfigurationPacketListenerImpl handler, long deadline) {}
-    static final long HOLD_MS = 5 * 60_000L;
-    /** Lowercase name -> held connection. Touched from the server thread and the disconnect event. */
-    private static final Map<String, Held> HELD = new ConcurrentHashMap<>();
+    static final long HOLD_MS = 5 * 60_000L, LINK_MS = 10 * 60_000L;
+    // Anti-spam: unknown keys hold connections, so cap them (players with a known key never wait).
+    static final int MAX_HELD = 20, MAX_HELD_PER_IP = 2;
+    static final SecureRandom RANDOM = new SecureRandom();
+
+    /** Nonce per connection in the challenge; weak keys so dropped connections don't leak. */
+    private static final Map<ServerConfigurationPacketListenerImpl, byte[]> NONCES =
+            Collections.synchronizedMap(new WeakHashMap<>());
+    /** Code -> what it confirms. Codes live in memory only: nothing is written until someone redeems one. */
+    private static final Map<String, Code> CODES = new ConcurrentHashMap<>();
 
     private KeyStore store;
-    /** From config/sabiauth/config.properties: new or changed keys wait for /sabiauth approve (the Discord bot). */
-    private boolean requireApproval;
+    private boolean requireDiscord;
 
     @Override
     public void onInitialize() {
@@ -102,23 +114,11 @@ public final class SabiAuthFabric implements ModInitializer {
         PayloadTypeRegistry.configurationS2C().register(Waiting.TYPE, Waiting.CODEC);
         PayloadTypeRegistry.configurationC2S().register(Response.TYPE, Response.CODEC);
 
-        ServerConfigurationConnectionEvents.DISCONNECT.register((handler, server) ->
-                HELD.values().removeIf(h -> h.handler() == handler));
-        ServerTickEvents.END_SERVER_TICK.register(server -> {
-            long now = System.currentTimeMillis();
-            HELD.entrySet().removeIf(e -> {
-                if (e.getValue().deadline() > now) return false;
-                e.getValue().handler().disconnect(Component.literal(
-                        "Час на підтвердження вийшов (5 хв).\nПрив'яжи нік у Discord (/link " + e.getKey() + ") і зайди ще раз."));
-                return true;
-            });
-        });
-
         // Also runs on clients: the integrated server (singleplayer/LAN) authenticates the same way.
         Path dir = FabricLoader.getInstance().getConfigDir().resolve("sabiauth");
         try {
             store = new KeyStore(dir.resolve("keys.properties"));
-            requireApproval = Boolean.parseBoolean(loadConfig(dir.resolve("config.properties")).getProperty("requireApproval"));
+            requireDiscord = Boolean.parseBoolean(loadConfig(dir.resolve("config.properties")).getProperty("requireDiscord"));
         } catch (IOException e) {
             throw new UncheckedIOException("Sabi Auth: can't read config or key store", e);
         }
@@ -129,29 +129,53 @@ public final class SabiAuthFabric implements ModInitializer {
                 return;
             }
             byte[] nonce = SabiAuth.newNonce();
-            PENDING.put(handler, nonce);
+            NONCES.put(handler, nonce);
             handler.addTask(new AuthTask(nonce));
+        });
+        ServerConfigurationConnectionEvents.DISCONNECT.register((handler, server) ->
+                CODES.values().removeIf(c -> c.handler() == handler));
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            long now = System.currentTimeMillis();
+            CODES.values().removeIf(c -> {
+                if (c.deadline() > now) return false;
+                if (c.handler() != null) c.handler().disconnect(Component.literal(
+                        "Час вийшов (5 хв): код не ввели в Discord.\nЗайди ще раз, щоб отримати новий код."));
+                return true;
+            });
+        });
+
+        // An old player (key, no Discord owner yet) gets a link code in chat: only they can see it, because only
+        // they got in with that key.
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            ServerPlayer player = handler.getPlayer();
+            String name = player.getGameProfile().name();
+            if (!requireDiscord || store.discordOf(name) != null) return;
+            String code = newCode(new Code(name, null, null, null, System.currentTimeMillis() + LINK_MS));
+            player.sendSystemMessage(Component.literal("Прив'яжи нік до Discord: напиши боту ")
+                    .append(Component.literal("/link " + code).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
+                    .append(Component.literal(" (код діє 10 хв)")));
         });
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> dispatcher.register(
                 Commands.literal("sabiauth").requires(Commands.hasPermission(Commands.LEVEL_ADMINS))
-                        .then(adminAction("reset", (s, name, fp) -> s.reset(name), false,
-                                "Key of %s reset: their next login registers a new key.", "%s has no registered key."))
-                        .then(adminAction("ban", (s, name, fp) -> s.ban(name), true,
-                                "Key of %s banned.", "%s has no registered key."))
-                        .then(adminAction("unban", (s, name, fp) -> s.unban(name), false,
-                                "Key of %s unbanned.", "Key of %s is not banned."))
-                        .then(adminAction("approve", KeyStore::approve, false,
-                                "Key of %s approved: they can join now.", "Nothing pending for %s (or another key is pending now)."))
-                        .then(adminAction("deny", (s, name, fp) -> s.deny(name), false,
-                                "Pending key of %s dropped.", "Nothing pending for %s."))
+                        .then(playerAction("reset", store::reset, false, "Key of %s reset.", "%s has no registered key."))
+                        .then(playerAction("ban", store::ban, true, "Key of %s banned.", "%s has no registered key."))
+                        .then(playerAction("unban", store::unban, false, "Key of %s unbanned.", "Key of %s is not banned."))
+                        .then(playerAction("unlink", store::unlink, false, "%s unlinked from Discord.", "%s is not linked."))
+                        .then(playerAction("approve", this::approve, false, "%s let in without Discord.", "%s is not waiting."))
+                        .then(playerAction("deny", SabiAuthFabric::deny, false, "%s turned away.", "%s is not waiting."))
                         .then(Commands.literal("pending").executes(ctx -> {
                             // One line: RCON glues separate feedback messages together.
                             StringBuilder text = new StringBuilder("Pending:");
-                            store.pending().forEach((name, fp) -> text.append(' ').append(name).append('=').append(fp).append(';'));
+                            new TreeMap<>(CODES).forEach((code, c) -> {
+                                if (c.handler() != null) text.append(' ').append(c.name()).append('=').append(code).append(';');
+                            });
                             ctx.getSource().sendSuccess(() -> Component.literal(text.toString()), false);
                             return 1;
-                        }))));
+                        }))
+                        // Used by the Discord bot: /sabiauth redeem <code> <discord user id>
+                        .then(Commands.literal("redeem").then(Commands.argument("code", StringArgumentType.word())
+                                .then(Commands.argument("discord", StringArgumentType.word()).executes(this::redeem))))));
 
         // Receivers run on the Netty thread; config tasks belong to the server thread.
         ServerConfigurationNetworking.registerGlobalReceiver(Response.TYPE, (payload, context) ->
@@ -165,8 +189,9 @@ public final class SabiAuthFabric implements ModInitializer {
             Files.writeString(file, """
                     # Sabi Auth
                     # false: the first key a name logs in with is registered (trust on first use).
-                    # true:  new or changed keys wait for approval: /sabiauth pending | approve | deny (used by the Discord bot).
-                    requireApproval=false
+                    # true:  a key the server doesn't know waits on the connect screen with a code; entering the
+                    #        code in Discord (Sabi bot: /link <code>) registers it and binds the name to that account.
+                    requireDiscord=false
                     """);
         }
         Properties p = new Properties();
@@ -176,69 +201,109 @@ public final class SabiAuthFabric implements ModInitializer {
         return p;
     }
 
-    interface StoreAction { boolean apply(KeyStore store, String name, String fingerprint) throws IOException; }
-
-    /**
-     * /sabiauth &lt;action&gt; &lt;player&gt; [fingerprint]: works for offline players too, online names are suggested.
-     * The fingerprint is only used by approve, to approve exactly the key the approver was shown.
-     */
-    private LiteralArgumentBuilder<CommandSourceStack> adminAction(String action, StoreAction op, boolean kick,
-                                                                   String done, String nothing) {
-        Command<CommandSourceStack> withoutFp = ctx -> runAction(ctx, action, op, kick, done, nothing, null);
-        Command<CommandSourceStack> withFp = ctx -> runAction(ctx, action, op, kick, done, nothing,
-                StringArgumentType.getString(ctx, "fingerprint"));
-        return Commands.literal(action).then(Commands.argument("player", StringArgumentType.word())
-                .suggests((ctx, builder) -> SharedSuggestionProvider.suggest(ctx.getSource().getServer().getPlayerNames(), builder))
-                .executes(withoutFp)
-                .then(Commands.argument("fingerprint", StringArgumentType.greedyString()).executes(withFp)));
+    /** Six digits, unique among live codes. */
+    private static String newCode(Code what) {
+        while (true) {
+            String code = String.format("%06d", RANDOM.nextInt(1_000_000));
+            if (CODES.putIfAbsent(code, what) == null) return code;
+        }
     }
 
-    private int runAction(CommandContext<CommandSourceStack> ctx, String action, StoreAction op, boolean kick,
-                          String done, String nothing, String fingerprint) {
-        String name = StringArgumentType.getString(ctx, "player");
+    private static Map.Entry<String, Code> heldBy(String name) {
+        for (Map.Entry<String, Code> e : CODES.entrySet()) {
+            if (e.getValue().handler() != null && e.getValue().name().equalsIgnoreCase(name)) return e;
+        }
+        return null;
+    }
+
+    // ---------------------------------------------------------------- commands
+
+    interface NameAction { boolean run(String name) throws IOException; }
+
+    /** /sabiauth &lt;action&gt; &lt;player&gt;: works for offline players too, online names are suggested. */
+    private LiteralArgumentBuilder<CommandSourceStack> playerAction(String action, NameAction op, boolean kick,
+                                                                    String done, String nothing) {
+        return Commands.literal(action).then(Commands.argument("player", StringArgumentType.word())
+                .suggests((ctx, builder) -> SharedSuggestionProvider.suggest(ctx.getSource().getServer().getPlayerNames(), builder))
+                .executes(ctx -> {
+                    String name = StringArgumentType.getString(ctx, "player");
+                    CommandSourceStack source = ctx.getSource();
+                    try {
+                        if (!op.run(name)) {
+                            source.sendFailure(Component.literal(nothing.formatted(name)));
+                            return 0;
+                        }
+                    } catch (IOException e) {
+                        LOG.error("Sabi Auth: can't save key store", e);
+                        source.sendFailure(Component.literal("Can't save the key store, see the server log."));
+                        return 0;
+                    }
+                    LOG.info("Sabi Auth: {} {} by {}", action, name, source.getTextName());
+                    ServerPlayer online = source.getServer().getPlayerList().getPlayerByName(name);
+                    if (kick && online != null) online.connection.disconnect(Component.literal("Твій ключ Sabi Auth забанено."));
+                    source.sendSuccess(() -> Component.literal(done.formatted(name)), true);
+                    return 1;
+                }));
+    }
+
+    /** Admin override (bot down, emergencies): let a waiting player in, registering their key, no Discord. */
+    private boolean approve(String name) throws IOException {
+        Map.Entry<String, Code> held = heldBy(name);
+        if (held == null || CODES.remove(held.getKey()) == null) return false;
+        store.register(held.getValue().name(), held.getValue().key());
+        held.getValue().handler().completeTask(AuthTask.TYPE);
+        return true;
+    }
+
+    private static boolean deny(String name) {
+        Map.Entry<String, Code> held = heldBy(name);
+        if (held == null || CODES.remove(held.getKey()) == null) return false;
+        held.getValue().handler().disconnect(Component.literal("Вхід відхилено адміном."));
+        return true;
+    }
+
+    /**
+     * The bot's /link: one line back, "OK joined|linked &lt;name&gt;" or "ERR &lt;reason&gt; [name]".
+     * A code is spent only when it works, so the right person can still use it after someone else's wrong try;
+     * guessing is held back by the bot's attempt limit and 1-in-a-million odds.
+     */
+    private int redeem(CommandContext<CommandSourceStack> ctx) {
+        String code = StringArgumentType.getString(ctx, "code");
+        String discord = StringArgumentType.getString(ctx, "discord");
         CommandSourceStack source = ctx.getSource();
+        Code c = code.matches("\\d{6}") && discord.matches("\\d{15,21}") ? CODES.get(code) : null;
+        String result;
         try {
-            if (!op.apply(store, name, fingerprint)) {
-                source.sendFailure(Component.literal(nothing.formatted(name)));
-                return 0;
+            if (c == null) {
+                result = "ERR bad-code";
+            } else {
+                KeyStore.Link link = c.handler() != null ? store.enroll(c.name(), c.key(), discord) : store.link(c.name(), discord);
+                if (link == KeyStore.Link.OK && CODES.remove(code, c)) {
+                    if (c.handler() != null) c.handler().completeTask(AuthTask.TYPE);
+                    result = (c.handler() != null ? "OK joined " : "OK linked ") + c.name();
+                } else {
+                    result = "ERR " + (link == KeyStore.Link.OTHER_OWNER ? "other-owner " : "old-key ") + c.name();
+                }
             }
         } catch (IOException e) {
             LOG.error("Sabi Auth: can't save key store", e);
-            source.sendFailure(Component.literal("Can't save the key store, see the server log."));
-            return 0;
+            result = "ERR server";
         }
-        LOG.info("Sabi Auth: {} {} by {}", action, name, source.getTextName());
-        // A player waiting on the connect screen gets in (approve) or out (deny) right away.
-        if (action.equals("approve") || action.equals("deny")) {
-            Held held = HELD.remove(name.toLowerCase(Locale.ROOT));
-            if (held != null && action.equals("approve")) held.handler().completeTask(AuthTask.TYPE);
-            if (held != null && action.equals("deny")) held.handler().disconnect(Component.literal("Вхід відхилено в Discord."));
-        }
-        ServerPlayer online = source.getServer().getPlayerList().getPlayerByName(name);
-        if (kick && online != null) online.connection.disconnect(Component.literal("Твій ключ Sabi Auth забанено."));
-        source.sendSuccess(() -> Component.literal(done.formatted(name)), true);
-        return 1;
+        LOG.info("Sabi Auth: redeem by discord {} -> {}", discord, result);
+        String text = result;
+        source.sendSuccess(() -> Component.literal(text), false);
+        return result.startsWith("OK") ? 1 : 0;
     }
 
-    /** Keep the connection open on the connect screen until approve / deny / timeout (older clients get a kick). */
-    private static void hold(ServerConfigurationPacketListenerImpl handler, String name, String fingerprint) {
-        if (!ServerConfigurationNetworking.canSend(handler, Waiting.TYPE)) {
-            handler.disconnect(Component.literal("Новий ключ чекає підтвердження в Discord (бот Sabi). Підтверди і зайди знову."
-                    + "\nЩе не прив'язав нік? /link " + name + "\n\nКлюч: " + fingerprint));
-            return;
-        }
-        Held old = HELD.put(name.toLowerCase(Locale.ROOT), new Held(handler, System.currentTimeMillis() + HOLD_MS));
-        if (old != null) old.handler().disconnect(Component.literal("Ти зайшов з іншого місця."));
-        ServerConfigurationNetworking.send(handler, new Waiting("Підтверди вхід у Discord (/link " + name + ") · " + fingerprint));
-    }
+    // ---------------------------------------------------------------- login
 
     private void handleResponse(ServerConfigurationPacketListenerImpl handler, Response payload) {
-        byte[] nonce = PENDING.remove(handler);   // one answer per challenge: no replays
-        String name = handler.getOwner().name();  // from the server's own login, never from the client
+        byte[] nonce = NONCES.remove(handler);   // one answer per challenge: no replays
+        String name = handler.getOwner().name(); // from the server's own login, never from the client
         SabiAuth.Result result;
         try {
             result = nonce == null ? SabiAuth.Result.BAD_SIGNATURE
-                    : SabiAuth.authenticate(store, name, nonce, payload.publicKey(), payload.signature(), requireApproval);
+                    : SabiAuth.authenticate(store, name, nonce, payload.publicKey(), payload.signature(), requireDiscord);
         } catch (IOException e) {
             LOG.error("Sabi Auth: can't save key store", e);
             handler.disconnect(Component.literal("Sabi Auth: помилка сервера, напиши адміну."));
@@ -247,12 +312,44 @@ public final class SabiAuthFabric implements ModInitializer {
         LOG.info("Sabi Auth: {} -> {}", name, result);
         switch (result) {
             case OK, REGISTERED -> handler.completeTask(AuthTask.TYPE);
-            case PENDING -> hold(handler, name, SabiAuth.fingerprint(payload.publicKey()));
+            case NEEDS_LINK -> hold(handler, name, payload.publicKey());
             case KEY_MISMATCH -> handler.disconnect(Component.literal(
                     "Цей нік зареєстровано з іншим ключем. Перевстановив гру? Попроси адміна скинути ключ."));
             case BAD_SIGNATURE -> handler.disconnect(Component.literal("Sabi Auth: неправильний підпис."));
             case BANNED -> handler.disconnect(Component.literal("Твій ключ Sabi Auth забанено."));
         }
     }
-}
 
+    /** New key: keep the connection open on the connect screen with a code to enter in Discord. */
+    private void hold(ServerConfigurationPacketListenerImpl handler, String name, byte[] key) {
+        if (store.hasKey(name) && store.discordOf(name) == null) {
+            // An old player with a new key: a code can't prove it's them (anyone could be holding this key).
+            handler.disconnect(Component.literal("Цей нік уже має ключ, але ще не прив'язаний до Discord.\n"
+                    + "Зайди зі своєї старої гри (того ж ПК) і прив'яжи Discord кодом із чату.\n"
+                    + "Загубив ключ? Попроси адміна скинути його (/sabiauth reset " + name + ")."));
+            return;
+        }
+        if (!ServerConfigurationNetworking.canSend(handler, Waiting.TYPE)) {
+            handler.disconnect(Component.literal("Онови мод Sabi Auth: потрібна версія з підтвердженням через Discord."));
+            return;
+        }
+        String ip = ip(handler);
+        long fromIp = CODES.values().stream().filter(c -> c.handler() != null && ip.equals(c.ip())).count();
+        long held = CODES.values().stream().filter(c -> c.handler() != null).count();
+        Map.Entry<String, Code> old = heldBy(name);
+        if (old == null && (held >= MAX_HELD || fromIp >= MAX_HELD_PER_IP)) {
+            handler.disconnect(Component.literal("Забагато входів чекають підтвердження. Спробуй за кілька хвилин."));
+            return;
+        }
+        if (old != null && CODES.remove(old.getKey()) != null) {
+            old.getValue().handler().disconnect(Component.literal("Ти зайшов з іншого місця."));
+        }
+        String code = newCode(new Code(name, key, handler, ip, System.currentTimeMillis() + HOLD_MS));
+        ServerConfigurationNetworking.send(handler, new Waiting("Код: " + code + "  ·  напиши боту Sabi в Discord: /link " + code));
+    }
+
+    private static String ip(ServerConfigurationPacketListenerImpl handler) {
+        SocketAddress a = handler.connection.getRemoteAddress();
+        return a instanceof InetSocketAddress in && in.getAddress() != null ? in.getAddress().getHostAddress() : String.valueOf(a);
+    }
+}

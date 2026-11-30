@@ -1,11 +1,17 @@
 package dev.sabi.auth.fabric;
 
+import com.mojang.brigadier.Command;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import dev.sabi.auth.KeyStore;
 import dev.sabi.auth.SabiAuth;
 import java.io.IOException;
+import java.io.Reader;
 import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Properties;
 import java.util.Collections;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -70,6 +76,8 @@ public final class SabiAuthFabric implements ModInitializer {
             Collections.synchronizedMap(new WeakHashMap<>());
 
     private KeyStore store;
+    /** From config/sabiauth/config.properties: new or changed keys wait for /sabiauth approve (the Discord bot). */
+    private boolean requireApproval;
 
     @Override
     public void onInitialize() {
@@ -77,15 +85,17 @@ public final class SabiAuthFabric implements ModInitializer {
         PayloadTypeRegistry.configurationC2S().register(Response.TYPE, Response.CODEC);
 
         // Also runs on clients: the integrated server (singleplayer/LAN) authenticates the same way.
+        Path dir = FabricLoader.getInstance().getConfigDir().resolve("sabiauth");
         try {
-            store = new KeyStore(FabricLoader.getInstance().getConfigDir().resolve("sabiauth/keys.properties"));
+            store = new KeyStore(dir.resolve("keys.properties"));
+            requireApproval = Boolean.parseBoolean(loadConfig(dir.resolve("config.properties")).getProperty("requireApproval"));
         } catch (IOException e) {
-            throw new UncheckedIOException("Sabi Auth: can't read key store", e);
+            throw new UncheckedIOException("Sabi Auth: can't read config or key store", e);
         }
 
         ServerConfigurationConnectionEvents.CONFIGURE.register((handler, server) -> {
             if (!ServerConfigurationNetworking.canSend(handler, Challenge.TYPE)) {
-                handler.disconnect(Component.literal("This server requires the Sabi Auth mod."));
+                handler.disconnect(Component.literal("На цьому сервері потрібен мод Sabi Auth."));
                 return;
             }
             byte[] nonce = SabiAuth.newNonce();
@@ -95,44 +105,83 @@ public final class SabiAuthFabric implements ModInitializer {
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> dispatcher.register(
                 Commands.literal("sabiauth").requires(Commands.hasPermission(Commands.LEVEL_ADMINS))
-                        .then(adminAction("reset", KeyStore::reset, false,
+                        .then(adminAction("reset", (s, name, fp) -> s.reset(name), false,
                                 "Key of %s reset: their next login registers a new key.", "%s has no registered key."))
-                        .then(adminAction("ban", KeyStore::ban, true,
+                        .then(adminAction("ban", (s, name, fp) -> s.ban(name), true,
                                 "Key of %s banned.", "%s has no registered key."))
-                        .then(adminAction("unban", KeyStore::unban, false,
-                                "Key of %s unbanned.", "Key of %s is not banned."))));
+                        .then(adminAction("unban", (s, name, fp) -> s.unban(name), false,
+                                "Key of %s unbanned.", "Key of %s is not banned."))
+                        .then(adminAction("approve", KeyStore::approve, false,
+                                "Key of %s approved: they can join now.", "Nothing pending for %s (or another key is pending now)."))
+                        .then(adminAction("deny", (s, name, fp) -> s.deny(name), false,
+                                "Pending key of %s dropped.", "Nothing pending for %s."))
+                        .then(Commands.literal("pending").executes(ctx -> {
+                            // One line: RCON glues separate feedback messages together.
+                            StringBuilder text = new StringBuilder("Pending:");
+                            store.pending().forEach((name, fp) -> text.append(' ').append(name).append('=').append(fp).append(';'));
+                            ctx.getSource().sendSuccess(() -> Component.literal(text.toString()), false);
+                            return 1;
+                        }))));
 
         // Receivers run on the Netty thread; config tasks belong to the server thread.
         ServerConfigurationNetworking.registerGlobalReceiver(Response.TYPE, (payload, context) ->
                 context.server().execute(() -> handleResponse(context.networkHandler(), payload)));
     }
 
-    interface StoreAction { boolean apply(KeyStore store, String name) throws IOException; }
+    /** Reads the config, creating it with defaults on first start so admins can find the switch. */
+    private static Properties loadConfig(Path file) throws IOException {
+        if (!Files.exists(file)) {
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, """
+                    # Sabi Auth
+                    # false: the first key a name logs in with is registered (trust on first use).
+                    # true:  new or changed keys wait for approval: /sabiauth pending | approve | deny (used by the Discord bot).
+                    requireApproval=false
+                    """);
+        }
+        Properties p = new Properties();
+        try (Reader r = Files.newBufferedReader(file)) {
+            p.load(r);
+        }
+        return p;
+    }
 
-    /** /sabiauth &lt;action&gt; &lt;player&gt;: works for offline players too, online names are suggested. */
+    interface StoreAction { boolean apply(KeyStore store, String name, String fingerprint) throws IOException; }
+
+    /**
+     * /sabiauth &lt;action&gt; &lt;player&gt; [fingerprint]: works for offline players too, online names are suggested.
+     * The fingerprint is only used by approve, to approve exactly the key the approver was shown.
+     */
     private LiteralArgumentBuilder<CommandSourceStack> adminAction(String action, StoreAction op, boolean kick,
                                                                    String done, String nothing) {
+        Command<CommandSourceStack> withoutFp = ctx -> runAction(ctx, action, op, kick, done, nothing, null);
+        Command<CommandSourceStack> withFp = ctx -> runAction(ctx, action, op, kick, done, nothing,
+                StringArgumentType.getString(ctx, "fingerprint"));
         return Commands.literal(action).then(Commands.argument("player", StringArgumentType.word())
                 .suggests((ctx, builder) -> SharedSuggestionProvider.suggest(ctx.getSource().getServer().getPlayerNames(), builder))
-                .executes(ctx -> {
-                    String name = StringArgumentType.getString(ctx, "player");
-                    CommandSourceStack source = ctx.getSource();
-                    try {
-                        if (!op.apply(store, name)) {
-                            source.sendFailure(Component.literal(nothing.formatted(name)));
-                            return 0;
-                        }
-                    } catch (IOException e) {
-                        LOG.error("Sabi Auth: can't save key store", e);
-                        source.sendFailure(Component.literal("Can't save the key store, see the server log."));
-                        return 0;
-                    }
-                    LOG.info("Sabi Auth: {} {} by {}", action, name, source.getTextName());
-                    ServerPlayer online = source.getServer().getPlayerList().getPlayerByName(name);
-                    if (kick && online != null) online.connection.disconnect(Component.literal("Your Sabi Auth key is banned."));
-                    source.sendSuccess(() -> Component.literal(done.formatted(name)), true);
-                    return 1;
-                }));
+                .executes(withoutFp)
+                .then(Commands.argument("fingerprint", StringArgumentType.greedyString()).executes(withFp)));
+    }
+
+    private int runAction(CommandContext<CommandSourceStack> ctx, String action, StoreAction op, boolean kick,
+                          String done, String nothing, String fingerprint) {
+        String name = StringArgumentType.getString(ctx, "player");
+        CommandSourceStack source = ctx.getSource();
+        try {
+            if (!op.apply(store, name, fingerprint)) {
+                source.sendFailure(Component.literal(nothing.formatted(name)));
+                return 0;
+            }
+        } catch (IOException e) {
+            LOG.error("Sabi Auth: can't save key store", e);
+            source.sendFailure(Component.literal("Can't save the key store, see the server log."));
+            return 0;
+        }
+        LOG.info("Sabi Auth: {} {} by {}", action, name, source.getTextName());
+        ServerPlayer online = source.getServer().getPlayerList().getPlayerByName(name);
+        if (kick && online != null) online.connection.disconnect(Component.literal("Твій ключ Sabi Auth забанено."));
+        source.sendSuccess(() -> Component.literal(done.formatted(name)), true);
+        return 1;
     }
 
     private void handleResponse(ServerConfigurationPacketListenerImpl handler, Response payload) {
@@ -141,20 +190,24 @@ public final class SabiAuthFabric implements ModInitializer {
         SabiAuth.Result result;
         try {
             result = nonce == null ? SabiAuth.Result.BAD_SIGNATURE
-                    : SabiAuth.authenticate(store, name, nonce, payload.publicKey(), payload.signature(), true);
+                    : SabiAuth.authenticate(store, name, nonce, payload.publicKey(), payload.signature(), requireApproval);
         } catch (IOException e) {
             LOG.error("Sabi Auth: can't save key store", e);
-            handler.disconnect(Component.literal("Sabi Auth: server error, tell the admin."));
+            handler.disconnect(Component.literal("Sabi Auth: помилка сервера, напиши адміну."));
             return;
         }
         LOG.info("Sabi Auth: {} -> {}", name, result);
         switch (result) {
             case OK, REGISTERED -> handler.completeTask(AuthTask.TYPE);
+            case PENDING -> handler.disconnect(Component.literal(
+                    "Новий ключ чекає підтвердження.\nПідтверди вхід у Discord (бот Sabi напише в особисті) і зайди знову.\n"
+                            + "Ще не прив'язав нік? Напиши боту /link " + name + "\n\nКлюч: "
+                            + SabiAuth.fingerprint(payload.publicKey())));
             case KEY_MISMATCH -> handler.disconnect(Component.literal(
-                    "This name is registered with another key. If you reinstalled the game, ask the admin to reset your key."));
-            case NOT_REGISTERED -> handler.disconnect(Component.literal("Not registered on this server."));
-            case BAD_SIGNATURE -> handler.disconnect(Component.literal("Sabi Auth: invalid signature."));
-            case BANNED -> handler.disconnect(Component.literal("Your Sabi Auth key is banned."));
+                    "Цей нік зареєстровано з іншим ключем. Перевстановив гру? Попроси адміна скинути ключ."));
+            case BAD_SIGNATURE -> handler.disconnect(Component.literal("Sabi Auth: неправильний підпис."));
+            case BANNED -> handler.disconnect(Component.literal("Твій ключ Sabi Auth забанено."));
         }
     }
 }
+

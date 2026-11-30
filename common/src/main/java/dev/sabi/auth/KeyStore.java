@@ -7,14 +7,18 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Properties;
+import java.util.TreeMap;
 
 /**
  * Server side: player name -> public key (base64 X.509), persisted as a properties file. Thread-safe.
- * Banned keys live in the same file as "banned.&lt;key&gt;" (names can't contain a dot, so no clash).
+ * In the same file: "banned.&lt;key&gt;" for banned keys and "pending.&lt;name&gt;" for keys waiting for approval
+ * (names can't contain a dot, so no clash).
  */
 public final class KeyStore {
     private static final String BANNED = "banned.";
+    private static final String PENDING = "pending.";
     private final Path file;
     private final Properties keys = new Properties();
 
@@ -32,15 +36,57 @@ public final class KeyStore {
         return name.toLowerCase(Locale.ROOT);
     }
 
-    synchronized SabiAuth.Result check(String name, byte[] publicKey, boolean allowRegister) throws IOException {
+    /**
+     * @param requireApproval false: trust on first use (first key registers, another key is refused).
+     *                        true: any key that isn't the registered one waits in "pending" for {@link #approve}.
+     */
+    synchronized SabiAuth.Result check(String name, byte[] publicKey, boolean requireApproval) throws IOException {
         String presented = Base64.getEncoder().encodeToString(publicKey);
         if (keys.containsKey(BANNED + presented)) return SabiAuth.Result.BANNED;
         String known = keys.getProperty(id(name));
-        if (known != null) return known.equals(presented) ? SabiAuth.Result.OK : SabiAuth.Result.KEY_MISMATCH;
-        if (!allowRegister) return SabiAuth.Result.NOT_REGISTERED;
+        if (presented.equals(known)) return SabiAuth.Result.OK;
+        if (requireApproval) {
+            if (!presented.equals(keys.setProperty(PENDING + id(name), presented))) save();
+            return SabiAuth.Result.PENDING;
+        }
+        if (known != null) return SabiAuth.Result.KEY_MISMATCH;
         keys.setProperty(id(name), presented);
         save();
         return SabiAuth.Result.REGISTERED;
+    }
+
+    /** Pending keys: name -> fingerprint, sorted by name. */
+    public synchronized Map<String, String> pending() {
+        Map<String, String> out = new TreeMap<>();
+        for (String k : keys.stringPropertyNames()) {
+            if (k.startsWith(PENDING)) {
+                out.put(k.substring(PENDING.length()), SabiAuth.fingerprint(Base64.getDecoder().decode(keys.getProperty(k))));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Make the pending key this name's key (replacing an old one).
+     * @param fingerprint the key the approver saw; null skips the check. Guards against approving
+     *                    a different key that replaced the pending one in the meantime.
+     * @return false if nothing is pending for this name or the fingerprint doesn't match
+     */
+    public synchronized boolean approve(String name, String fingerprint) throws IOException {
+        String key = keys.getProperty(PENDING + id(name));
+        if (key == null) return false;
+        if (fingerprint != null && !SabiAuth.fingerprint(Base64.getDecoder().decode(key)).equals(fingerprint)) return false;
+        keys.setProperty(id(name), key);
+        keys.remove(PENDING + id(name));
+        save();
+        return true;
+    }
+
+    /** Drop the pending key for this name. @return false if nothing was pending */
+    public synchronized boolean deny(String name) throws IOException {
+        if (keys.remove(PENDING + id(name)) == null) return false;
+        save();
+        return true;
     }
 
     /** Admin: forget a player's key (reinstalled game / lost key); next login registers a new one. */

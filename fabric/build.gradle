@@ -39,4 +39,5 @@ java {
 
 tasks.withType(JavaCompile).configureEach {
 	it.options.release = 21
+	it.options.encoding = 'UTF-8' // Windows would default to cp1251 and mangle the Ukrainian messages
 }

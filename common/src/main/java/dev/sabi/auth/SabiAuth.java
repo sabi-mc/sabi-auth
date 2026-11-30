@@ -11,12 +11,14 @@ import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
 import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 
 /**
@@ -31,7 +33,7 @@ public final class SabiAuth {
     private static final byte[] DOMAIN = "sabi-auth/v1\0".getBytes(StandardCharsets.UTF_8);
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    public enum Result { OK, REGISTERED, BAD_SIGNATURE, KEY_MISMATCH, NOT_REGISTERED, BANNED }
+    public enum Result { OK, REGISTERED, PENDING, BAD_SIGNATURE, KEY_MISMATCH, BANNED }
 
     private SabiAuth() {}
 
@@ -76,11 +78,21 @@ public final class SabiAuth {
         }
     }
 
-    /** Server side: proof of key possession first, then trust-on-first-use against the store. */
+    /** Server side: proof of key possession first, then the store (TOFU, or approval if required). */
     public static Result authenticate(KeyStore store, String name, byte[] nonce,
-                                      byte[] publicKey, byte[] signature, boolean allowRegister) throws IOException {
+                                      byte[] publicKey, byte[] signature, boolean requireApproval) throws IOException {
         if (!verify(publicKey, name, nonce, signature)) return Result.BAD_SIGNATURE;
-        return store.check(name, publicKey, allowRegister);
+        return store.check(name, publicKey, requireApproval);
+    }
+
+    /** Short, stable id of a public key ("ab12:cd34:ef56"), to show people which key they approve. */
+    public static String fingerprint(byte[] publicKey) {
+        try {
+            String h = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(publicKey), 0, 6);
+            return h.substring(0, 4) + ":" + h.substring(4, 8) + ":" + h.substring(8);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
     }
 
     /** Client side: the player's key pair, created on first use. File = base64 private (PKCS#8) + public (X.509). */

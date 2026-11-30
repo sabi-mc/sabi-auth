@@ -1,5 +1,7 @@
 package dev.sabi.auth.fabric;
 
+import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import dev.sabi.auth.KeyStore;
 import dev.sabi.auth.SabiAuth;
 import java.io.IOException;
@@ -9,10 +11,14 @@ import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.function.Consumer;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerConfigurationConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerConfigurationNetworking;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.ByteBufCodecs;
@@ -20,6 +26,7 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ConfigurationTask;
 import net.minecraft.server.network.ServerConfigurationPacketListenerImpl;
 import org.slf4j.Logger;
@@ -86,9 +93,46 @@ public final class SabiAuthFabric implements ModInitializer {
             handler.addTask(new AuthTask(nonce));
         });
 
+        CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> dispatcher.register(
+                Commands.literal("sabiauth").requires(Commands.hasPermission(Commands.LEVEL_ADMINS))
+                        .then(adminAction("reset", KeyStore::reset, false,
+                                "Key of %s reset: their next login registers a new key.", "%s has no registered key."))
+                        .then(adminAction("ban", KeyStore::ban, true,
+                                "Key of %s banned.", "%s has no registered key."))
+                        .then(adminAction("unban", KeyStore::unban, false,
+                                "Key of %s unbanned.", "Key of %s is not banned."))));
+
         // Receivers run on the Netty thread; config tasks belong to the server thread.
         ServerConfigurationNetworking.registerGlobalReceiver(Response.TYPE, (payload, context) ->
                 context.server().execute(() -> handleResponse(context.networkHandler(), payload)));
+    }
+
+    interface StoreAction { boolean apply(KeyStore store, String name) throws IOException; }
+
+    /** /sabiauth &lt;action&gt; &lt;player&gt;: works for offline players too, online names are suggested. */
+    private LiteralArgumentBuilder<CommandSourceStack> adminAction(String action, StoreAction op, boolean kick,
+                                                                   String done, String nothing) {
+        return Commands.literal(action).then(Commands.argument("player", StringArgumentType.word())
+                .suggests((ctx, builder) -> SharedSuggestionProvider.suggest(ctx.getSource().getServer().getPlayerNames(), builder))
+                .executes(ctx -> {
+                    String name = StringArgumentType.getString(ctx, "player");
+                    CommandSourceStack source = ctx.getSource();
+                    try {
+                        if (!op.apply(store, name)) {
+                            source.sendFailure(Component.literal(nothing.formatted(name)));
+                            return 0;
+                        }
+                    } catch (IOException e) {
+                        LOG.error("Sabi Auth: can't save key store", e);
+                        source.sendFailure(Component.literal("Can't save the key store, see the server log."));
+                        return 0;
+                    }
+                    LOG.info("Sabi Auth: {} {} by {}", action, name, source.getTextName());
+                    ServerPlayer online = source.getServer().getPlayerList().getPlayerByName(name);
+                    if (kick && online != null) online.connection.disconnect(Component.literal("Your Sabi Auth key is banned."));
+                    source.sendSuccess(() -> Component.literal(done.formatted(name)), true);
+                    return 1;
+                }));
     }
 
     private void handleResponse(ServerConfigurationPacketListenerImpl handler, Response payload) {
@@ -110,6 +154,7 @@ public final class SabiAuthFabric implements ModInitializer {
                     "This name is registered with another key. If you reinstalled the game, ask the admin to reset your key."));
             case NOT_REGISTERED -> handler.disconnect(Component.literal("Not registered on this server."));
             case BAD_SIGNATURE -> handler.disconnect(Component.literal("Sabi Auth: invalid signature."));
+            case BANNED -> handler.disconnect(Component.literal("Your Sabi Auth key is banned."));
         }
     }
 }

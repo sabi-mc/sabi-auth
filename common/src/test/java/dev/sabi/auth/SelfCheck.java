@@ -47,6 +47,17 @@ public final class SelfCheck {
         assert !reloaded.reset("TARAS");
         assert reloaded.check("Taras", otherPub, true) == REGISTERED;
 
+        // ban: key refused under its name and any other, survives reset and reload; unban restores
+        assert !reloaded.ban("Nobody");
+        assert reloaded.ban("Taras");
+        assert reloaded.check("Taras", otherPub, true) == BANNED;
+        assert reloaded.check("Alt", otherPub, true) == BANNED;
+        assert reloaded.check("Taras", pub, true) == KEY_MISMATCH;            // name stays bound to banned key
+        assert new KeyStore(storeFile).check("Taras", otherPub, true) == BANNED;
+        assert reloaded.unban("Taras");
+        assert !reloaded.unban("Taras");
+        assert reloaded.check("Taras", otherPub, true) == OK;
+
         System.out.println("SelfCheck OK");
     }
 }

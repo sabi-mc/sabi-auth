@@ -9,8 +9,12 @@ import java.util.Base64;
 import java.util.Locale;
 import java.util.Properties;
 
-/** Server side: player name -> public key (base64 X.509), persisted as a properties file. Thread-safe. */
+/**
+ * Server side: player name -> public key (base64 X.509), persisted as a properties file. Thread-safe.
+ * Banned keys live in the same file as "banned.&lt;key&gt;" (names can't contain a dot, so no clash).
+ */
 public final class KeyStore {
+    private static final String BANNED = "banned.";
     private final Path file;
     private final Properties keys = new Properties();
 
@@ -30,6 +34,7 @@ public final class KeyStore {
 
     synchronized SabiAuth.Result check(String name, byte[] publicKey, boolean allowRegister) throws IOException {
         String presented = Base64.getEncoder().encodeToString(publicKey);
+        if (keys.containsKey(BANNED + presented)) return SabiAuth.Result.BANNED;
         String known = keys.getProperty(id(name));
         if (known != null) return known.equals(presented) ? SabiAuth.Result.OK : SabiAuth.Result.KEY_MISMATCH;
         if (!allowRegister) return SabiAuth.Result.NOT_REGISTERED;
@@ -41,6 +46,27 @@ public final class KeyStore {
     /** Admin: forget a player's key (reinstalled game / lost key); next login registers a new one. */
     public synchronized boolean reset(String name) throws IOException {
         if (keys.remove(id(name)) == null) return false;
+        save();
+        return true;
+    }
+
+    /**
+     * Admin: ban the key registered for this name. The name stays bound to the banned key, so the player
+     * can't just register a fresh key under it; the key is refused under any other name too.
+     * @return false if the name has no key
+     */
+    public synchronized boolean ban(String name) throws IOException {
+        String key = keys.getProperty(id(name));
+        if (key == null) return false;
+        keys.setProperty(BANNED + key, name);
+        save();
+        return true;
+    }
+
+    /** Admin: lift the ban on the key registered for this name. @return false if it wasn't banned */
+    public synchronized boolean unban(String name) throws IOException {
+        String key = keys.getProperty(id(name));
+        if (key == null || keys.remove(BANNED + key) == null) return false;
         save();
         return true;
     }

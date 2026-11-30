@@ -31,7 +31,7 @@ public final class SabiAuth {
     private static final byte[] DOMAIN = "sabi-auth/v1\0".getBytes(StandardCharsets.UTF_8);
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    public enum Result { OK, REGISTERED, BAD_SIGNATURE, KEY_MISMATCH, NOT_REGISTERED }
+    public enum Result { OK, REGISTERED, BAD_SIGNATURE, KEY_MISMATCH, NOT_REGISTERED, BANNED }
 
     private SabiAuth() {}
 

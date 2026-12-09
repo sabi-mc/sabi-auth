@@ -57,7 +57,7 @@ final class DiscordOAuth {
         HttpRequest token = HttpRequest.newBuilder(URI.create(API + "/oauth2/token"))
                 .timeout(Duration.ofSeconds(15))
                 .header("Content-Type", "application/x-www-form-urlencoded")
-                .header("User-Agent", "DiscordBot (sabi-auth, 0.4)")
+                .header("User-Agent", "DiscordBot (sabi-auth, 0.5)")
                 .POST(HttpRequest.BodyPublishers.ofString(form))
                 .build();
         return http.sendAsync(token, HttpResponse.BodyHandlers.ofString()).thenCompose(r -> {
@@ -67,7 +67,7 @@ final class DiscordOAuth {
             HttpRequest member = HttpRequest.newBuilder(URI.create(API + "/users/@me/guilds/" + guild + "/member"))
                     .timeout(Duration.ofSeconds(15))
                     .header("Authorization", "Bearer " + access)
-                    .header("User-Agent", "DiscordBot (sabi-auth, 0.4)")
+                    .header("User-Agent", "DiscordBot (sabi-auth, 0.5)")
                     .GET()
                     .build();
             return http.sendAsync(member, HttpResponse.BodyHandlers.ofString());

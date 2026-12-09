@@ -15,6 +15,9 @@ import net.minecraft.network.chat.Component;
 
 /** Client side: answers the server's challenge with this install's key (created on first launch). */
 public final class SabiAuthFabricClient implements ClientModInitializer {
+    /** Address of the server being joined, as the player typed it (normalized); "" in singleplayer. */
+    private static volatile String host = "";
+
     @Override
     public void onInitializeClient() {
         KeyPair key;
@@ -25,10 +28,13 @@ public final class SabiAuthFabricClient implements ClientModInitializer {
             throw new UncheckedIOException("Sabi Auth: can't load or create the client key", e);
         }
 
+        ClientConfigurationConnectionEvents.INIT.register((handler, client) ->
+                host = handler.serverData == null ? "" : SabiAuth.host(handler.serverData.ip));
         ClientConfigurationNetworking.registerGlobalReceiver(SabiAuthFabric.Challenge.TYPE, (payload, context) -> {
             String name = Minecraft.getInstance().getUser().getName();
-            byte[] signature = SabiAuth.sign(key.getPrivate(), name, payload.nonce());
-            context.responseSender().sendPacket(new SabiAuthFabric.Response(key.getPublic().getEncoded(), signature));
+            String h = host;
+            byte[] signature = SabiAuth.sign(key.getPrivate(), name, h, payload.nonce());
+            context.responseSender().sendPacket(new SabiAuthFabric.Response(key.getPublic().getEncoded(), h, signature));
         });
 
         // The server holds us on the connect screen until the key is approved in Discord: say so there.
@@ -41,7 +47,7 @@ public final class SabiAuthFabricClient implements ClientModInitializer {
 
         // One-click login: open Discord's authorize page, catch the redirect, pass the code on.
         ClientConfigurationNetworking.registerGlobalReceiver(SabiAuthFabric.DiscordLogin.TYPE, (payload, context) ->
-                DiscordLoopback.start(payload, context.responseSender()));
+                DiscordLoopback.start(payload, host, context.responseSender()));
         ClientConfigurationConnectionEvents.DISCONNECT.register((handler, client) -> DiscordLoopback.stop());
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> DiscordLoopback.stop());
     }

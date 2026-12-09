@@ -18,25 +18,33 @@ public final class SelfCheck {
         assert Arrays.equals(me.getPublic().getEncoded(), again.getPublic().getEncoded());
         byte[] pub = me.getPublic().getEncoded();
 
-        // signature binds name and nonce
+        // signature binds name, server address and nonce
+        String h = "play.sabi.example";
         byte[] nonce = SabiAuth.newNonce();
-        byte[] sig = SabiAuth.sign(again.getPrivate(), "Taras", nonce);
-        assert SabiAuth.verify(pub, "Taras", nonce, sig);
-        assert !SabiAuth.verify(pub, "Bob", nonce, sig);
-        assert !SabiAuth.verify(pub, "Taras", SabiAuth.newNonce(), sig);
+        byte[] sig = SabiAuth.sign(again.getPrivate(), "Taras", h, nonce);
+        assert SabiAuth.verify(pub, "Taras", h, nonce, sig);
+        assert !SabiAuth.verify(pub, "Bob", h, nonce, sig);
+        assert !SabiAuth.verify(pub, "Taras", "evil.example", nonce, sig);   // relayed through another server
+        assert !SabiAuth.verify(pub, "Taras", h, SabiAuth.newNonce(), sig);
         byte[] bad = sig.clone();
         bad[0] ^= 1;
-        assert !SabiAuth.verify(pub, "Taras", nonce, bad);
-        assert !SabiAuth.verify(new byte[]{1, 2, 3}, "Taras", nonce, sig);   // garbage key: false, no exception
-        assert !SabiAuth.verify(pub, "Taras", new byte[5], sig);             // wrong nonce size
+        assert !SabiAuth.verify(pub, "Taras", h, nonce, bad);
+        assert !SabiAuth.verify(new byte[]{1, 2, 3}, "Taras", h, nonce, sig);   // garbage key: false, no exception
+        assert !SabiAuth.verify(pub, "Taras", h, new byte[5], sig);             // wrong nonce size
+
+        // addresses: what the player typed and what the admin wrote compare equal
+        assert SabiAuth.host(" Play.Sabi.Example:25565 ").equals(h) && SabiAuth.host("play.sabi.example.").equals(h);
+        assert SabiAuth.host("1.2.3.4").equals("1.2.3.4") && SabiAuth.host("[::1]:25565").equals("::1");
+        assert SabiAuth.host("::1").equals("::1") && SabiAuth.host("").isEmpty();
+        assert SabiAuth.hostTag(h).matches("[A-Za-z0-9_-]{43}") && !SabiAuth.hostTag(h).equals(SabiAuth.hostTag("evil.example"));
 
         // TOFU registry
         Path storeFile = dir.resolve("server/keys.properties");
         KeyStore store = new KeyStore(storeFile);
         byte[] otherPub = SabiAuth.loadOrCreateKey(dir.resolve("thief/key")).getPublic().getEncoded();
-        assert SabiAuth.authenticate(store, "Taras", nonce, pub, bad, false) == BAD_SIGNATURE;
-        assert SabiAuth.authenticate(store, "Taras", nonce, pub, sig, false) == REGISTERED;
-        assert SabiAuth.authenticate(store, "Taras", nonce, pub, sig, false) == OK;
+        assert SabiAuth.authenticate(store, "Taras", h, nonce, pub, bad, false) == BAD_SIGNATURE;
+        assert SabiAuth.authenticate(store, "Taras", h, nonce, pub, sig, false) == REGISTERED;
+        assert SabiAuth.authenticate(store, "Taras", h, nonce, pub, sig, false) == OK;
         assert store.check("taras", otherPub, false) == KEY_MISMATCH;          // case-insensitive name
 
         // persisted, and reset lets a new key in

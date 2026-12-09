@@ -20,6 +20,7 @@ import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Loader-agnostic core of Sabi Auth: Ed25519 challenge-response (JDK built-in crypto, no own crypto).
@@ -30,7 +31,7 @@ import java.util.List;
  */
 public final class SabiAuth {
     public static final int NONCE_BYTES = 32;
-    private static final byte[] DOMAIN = "sabi-auth/v1\0".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] DOMAIN = "sabi-auth/v2\0".getBytes(StandardCharsets.UTF_8);
     private static final SecureRandom RANDOM = new SecureRandom();
 
     /** NEEDS_LINK: Discord mode and the server doesn't know this key yet: confirm it once with a code in Discord. */
@@ -45,21 +46,21 @@ public final class SabiAuth {
     }
 
     /**
-     * Signed bytes = domain tag + name + nonce: a signature is useless for another name or protocol.
-     * ponytail: not bound to the server, so a malicious server a player joins could relay our challenge;
-     * fix with a per-server key on the client if that ever becomes a real threat.
+     * Signed bytes = domain tag + name + host + nonce: a signature is useless for another name or protocol, and for
+     * another server. host is the address the player typed ({@link #host}); the server checks it is one of its own,
+     * so a malicious server a player joins can't relay our challenge and log in as them here.
      */
-    static byte[] message(String name, byte[] nonce) {
-        byte[] n = name.getBytes(StandardCharsets.UTF_8);
-        return ByteBuffer.allocate(DOMAIN.length + n.length + 1 + nonce.length)
-                .put(DOMAIN).put(n).put((byte) 0).put(nonce).array();
+    static byte[] message(String name, String host, byte[] nonce) {
+        byte[] n = name.getBytes(StandardCharsets.UTF_8), h = host.getBytes(StandardCharsets.UTF_8);
+        return ByteBuffer.allocate(DOMAIN.length + n.length + 1 + h.length + 1 + nonce.length)
+                .put(DOMAIN).put(n).put((byte) 0).put(h).put((byte) 0).put(nonce).array();
     }
 
-    public static byte[] sign(PrivateKey key, String name, byte[] nonce) {
+    public static byte[] sign(PrivateKey key, String name, String host, byte[] nonce) {
         try {
             Signature s = Signature.getInstance("Ed25519");
             s.initSign(key);
-            s.update(message(name, nonce));
+            s.update(message(name, host, nonce));
             return s.sign();
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("Ed25519 unavailable", e);
@@ -67,22 +68,44 @@ public final class SabiAuth {
     }
 
     /** Never throws on garbage from the network: any malformed input is just a failed check. */
-    public static boolean verify(byte[] publicKey, String name, byte[] nonce, byte[] signature) {
+    public static boolean verify(byte[] publicKey, String name, String host, byte[] nonce, byte[] signature) {
         if (nonce.length != NONCE_BYTES) return false;
         try {
             Signature s = Signature.getInstance("Ed25519");
             s.initVerify(KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(publicKey)));
-            s.update(message(name, nonce));
+            s.update(message(name, host, nonce));
             return s.verify(signature);
         } catch (GeneralSecurityException | RuntimeException e) {
             return false;
         }
     }
 
+    /** "Play.Example.com:25565", "play.example.com." -> "play.example.com"; "[::1]:25565" -> "::1". Same on both sides. */
+    public static String host(String address) {
+        String a = address.strip().toLowerCase(Locale.ROOT);
+        if (a.startsWith("[")) {
+            int end = a.indexOf(']');
+            a = end < 0 ? a.substring(1) : a.substring(1, end);
+        } else if (a.indexOf(':') >= 0 && a.indexOf(':') == a.lastIndexOf(':')) {
+            a = a.substring(0, a.indexOf(':'));   // one colon: a port; more: a bare IPv6 address
+        }
+        return a.endsWith(".") ? a.substring(0, a.length() - 1) : a;
+    }
+
+    /** base64url(SHA-256(host)), 43 chars: ends the Discord PKCE verifier so the code is bound to the server too. */
+    public static String hostTag(String host) {
+        try {
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    MessageDigest.getInstance("SHA-256").digest(host.getBytes(StandardCharsets.UTF_8)));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
     /** Server side: proof of key possession first, then the store (TOFU, or a Discord code for unknown keys). */
-    public static Result authenticate(KeyStore store, String name, byte[] nonce,
+    public static Result authenticate(KeyStore store, String name, String host, byte[] nonce,
                                       byte[] publicKey, byte[] signature, boolean requireDiscord) throws IOException {
-        if (!verify(publicKey, name, nonce, signature)) return Result.BAD_SIGNATURE;
+        if (!verify(publicKey, name, host, nonce, signature)) return Result.BAD_SIGNATURE;
         return store.check(name, publicKey, requireDiscord);
     }
 

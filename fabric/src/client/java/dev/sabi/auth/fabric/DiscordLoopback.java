@@ -1,5 +1,6 @@
 package dev.sabi.auth.fabric;
 
+import dev.sabi.auth.SabiAuth;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -37,7 +38,7 @@ final class DiscordLoopback {
 
     private DiscordLoopback() {}
 
-    static synchronized void start(SabiAuthFabric.DiscordLogin login, PacketSender sender) {
+    static synchronized void start(SabiAuthFabric.DiscordLogin login, String host, PacketSender sender) {
         stop();
         URI redirect;
         try {
@@ -62,9 +63,10 @@ final class DiscordLoopback {
         current = socket;
         // PKCE: only this client knows the verifier; Discord gets its hash now and the server sends the verifier
         // with the code. It replaces a client secret, so no server needs one.
-        byte[] raw = new byte[32];
+        // It ends with a hash of the server address, so the server can tell a login made for another server.
+        byte[] raw = new byte[24];
         RANDOM.nextBytes(raw);
-        String verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+        String verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(raw) + "." + SabiAuth.hostTag(host);
         String challenge;
         try {
             challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(

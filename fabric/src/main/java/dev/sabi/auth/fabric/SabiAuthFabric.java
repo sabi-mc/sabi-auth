@@ -18,6 +18,8 @@ import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -66,19 +68,25 @@ import org.slf4j.LoggerFactory;
 public final class SabiAuthFabric implements ModInitializer {
     static final Logger LOG = LoggerFactory.getLogger("sabiauth");
 
+    // Channels are versioned: a client from before the address binding (0.4) has no challenge_v2 and is told to update.
+
     /** Server -> client: random nonce to sign. */
     public record Challenge(byte[] nonce) implements CustomPacketPayload {
-        public static final Type<Challenge> TYPE = new Type<>(Identifier.fromNamespaceAndPath("sabiauth", "challenge"));
+        public static final Type<Challenge> TYPE = new Type<>(Identifier.fromNamespaceAndPath("sabiauth", "challenge_v2"));
         public static final StreamCodec<FriendlyByteBuf, Challenge> CODEC =
                 StreamCodec.composite(ByteBufCodecs.byteArray(64), Challenge::nonce, Challenge::new);
         @Override public Type<Challenge> type() { return TYPE; }
     }
 
-    /** Client -> server: public key (X.509) + signature. Size-capped: this is untrusted input. */
-    public record Response(byte[] publicKey, byte[] signature) implements CustomPacketPayload {
-        public static final Type<Response> TYPE = new Type<>(Identifier.fromNamespaceAndPath("sabiauth", "response"));
+    /**
+     * Client -> server: public key (X.509), the server address the player typed, and the signature over both.
+     * Size-capped: this is untrusted input.
+     */
+    public record Response(byte[] publicKey, String host, byte[] signature) implements CustomPacketPayload {
+        public static final Type<Response> TYPE = new Type<>(Identifier.fromNamespaceAndPath("sabiauth", "response_v2"));
         public static final StreamCodec<FriendlyByteBuf, Response> CODEC = StreamCodec.composite(
                 ByteBufCodecs.byteArray(256), Response::publicKey,
+                ByteBufCodecs.stringUtf8(255), Response::host,
                 ByteBufCodecs.byteArray(256), Response::signature,
                 Response::new);
         @Override public Type<Response> type() { return TYPE; }
@@ -129,7 +137,8 @@ public final class SabiAuthFabric implements ModInitializer {
      * A one-time code. With a handler: a new key waiting on the connect screen (state: its Discord OAuth2 state).
      * Without: an in-game link code.
      */
-    record Code(String name, byte[] key, ServerConfigurationPacketListenerImpl handler, String ip, long deadline, String state) {}
+    record Code(String name, byte[] key, ServerConfigurationPacketListenerImpl handler, String ip, long deadline,
+                String state, String host) {}
 
     static final long HOLD_MS = 5 * 60_000L, LINK_MS = 10 * 60_000L;
     // Anti-spam: unknown keys hold connections, so cap them (players with a known key never wait).
@@ -147,6 +156,9 @@ public final class SabiAuthFabric implements ModInitializer {
     // Re-read by /sabiauth config at runtime, read from the server and Netty threads: volatile.
     private volatile boolean requireDiscord;
     private volatile DiscordOAuth discord;   // null: no one-click login, codes only
+    private volatile Set<String> addresses = Set.of();   // empty: any address (no relay protection)
+    /** Addresses players with known keys came in through lately: a hint for filling in serverAddresses. */
+    private final Set<String> seen = Collections.synchronizedSet(new LinkedHashSet<>());
 
     /** Settings /sabiauth config may change, with what a valid value looks like (they come in over RCON). */
     static final Map<String, String> SETTINGS = Map.of(
@@ -154,7 +166,9 @@ public final class SabiAuthFabric implements ModInitializer {
             "discordGuildId", "\\d{15,21}",
             // "default": the shared "Sabi" app and its redirect
             "discordClientId", "default|\\d{15,21}",
-            "discordRedirect", "default|http://127\\.0\\.0\\.1:\\d{4,5}/[A-Za-z0-9/_-]*");
+            "discordRedirect", "default|http://127\\.0\\.0\\.1:\\d{4,5}/[A-Za-z0-9/_-]*",
+            // "default": empty, no address check
+            "serverAddresses", "default|[A-Za-z0-9.:\\[\\]-]{1,253}(,[A-Za-z0-9.:\\[\\]-]{1,253}){0,15}");
 
     @Override
     public void onInitialize() {
@@ -175,7 +189,7 @@ public final class SabiAuthFabric implements ModInitializer {
 
         ServerConfigurationConnectionEvents.CONFIGURE.register((handler, server) -> {
             if (!ServerConfigurationNetworking.canSend(handler, Challenge.TYPE)) {
-                handler.disconnect(Component.literal("На цьому сервері потрібен мод Sabi Auth."));
+                handler.disconnect(Component.literal("На цьому сервері потрібен мод Sabi Auth 0.5 або новіший."));
                 return;
             }
             byte[] nonce = SabiAuth.newNonce();
@@ -200,7 +214,7 @@ public final class SabiAuthFabric implements ModInitializer {
             ServerPlayer player = handler.getPlayer();
             String name = player.getGameProfile().name();
             if (!requireDiscord || store.discordOf(name) != null) return;
-            String code = newCode(new Code(name, null, null, null, System.currentTimeMillis() + LINK_MS, null));
+            String code = newCode(new Code(name, null, null, null, System.currentTimeMillis() + LINK_MS, null, null));
             player.sendSystemMessage(Component.literal("Прив'яжи нік до Discord: напиши боту ")
                     .append(Component.literal("/link " + code).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
                     .append(Component.literal(" (код діє 10 хв)")));
@@ -245,6 +259,9 @@ public final class SabiAuthFabric implements ModInitializer {
         Properties cfg = loadConfig(configDir.resolve("config.properties"));
         boolean require = Boolean.parseBoolean(cfg.getProperty("requireDiscord"));
         discord = require ? DiscordOAuth.load(cfg) : null;
+        Set<String> a = new LinkedHashSet<>();
+        for (String s : cfg.getProperty("serverAddresses", "").split(",")) if (!SabiAuth.host(s).isEmpty()) a.add(SabiAuth.host(s));
+        addresses = Set.copyOf(a);
         requireDiscord = require;
     }
 
@@ -261,7 +278,9 @@ public final class SabiAuthFabric implements ModInitializer {
                 + "; discordClientId=" + cfg.getProperty("discordClientId", "").trim()
                 + "; discordGuildId=" + cfg.getProperty("discordGuildId", "").trim()
                 + "; discordRedirect=" + cfg.getProperty("discordRedirect", "").trim()
-                + "; oneClick=" + (discord != null ? "on" : "off") + ";";
+                + "; oneClick=" + (discord != null ? "on" : "off")
+                + "; serverAddresses=" + String.join(",", addresses)
+                + "; seenAddresses=" + String.join(",", List.copyOf(seen)) + ";";
         ctx.getSource().sendSuccess(() -> Component.literal(text), false);
         return 1;
     }
@@ -320,6 +339,11 @@ public final class SabiAuthFabric implements ModInitializer {
                     discordGuildId=
                     discordClientId=
                     discordRedirect=
+                    # Addresses players connect with (domain or IP, comma-separated; port not needed), e.g.
+                    # play.example.com,203.0.113.7. Logins signed for any other address are refused: another server
+                    # can't pass a player's login on to this one. Empty = not checked. /sabiauth config shows the
+                    # addresses players actually used as seenAddresses.
+                    serverAddresses=
                     """);
         }
         Properties p = new Properties();
@@ -437,6 +461,14 @@ public final class SabiAuthFabric implements ModInitializer {
         if (held == null) return;   // timed out, already confirmed, or not ours
         String code = held.getKey();
         Code c = held.getValue();
+        // The client ends its PKCE verifier with a hash of the address it typed, and Discord checks the verifier
+        // against what the client sent at authorize: a login made for another server can't be passed on here.
+        if (!payload.verifier().endsWith("." + SabiAuth.hostTag(c.host()))) {
+            CODES.remove(code, c);
+            LOG.warn("Sabi Auth: Discord login for {} was made for another address than '{}': refused (relayed?)", c.name(), c.host());
+            handler.disconnect(Component.literal("Вхід через Discord зроблено для іншого сервера."));
+            return;
+        }
         discord.memberId(payload.code(), payload.verifier()).whenComplete((id, err) -> server.execute(() -> {
             if (CODES.get(code) != c) return;   // gone meanwhile (timeout, /link, disconnect)
             if (err != null) {
@@ -478,19 +510,33 @@ public final class SabiAuthFabric implements ModInitializer {
     private void handleResponse(ServerConfigurationPacketListenerImpl handler, Response payload) {
         byte[] nonce = NONCES.remove(handler);   // one answer per challenge: no replays
         String name = handler.getOwner().name(); // from the server's own login, never from the client
+        String host = SabiAuth.host(payload.host());
+        Set<String> addresses = this.addresses;
+        if (!addresses.isEmpty() && !addresses.contains(host)) {
+            LOG.warn("Sabi Auth: {} signed in for address '{}', not this server's {}: refused (relayed by another server?)",
+                    name, host, addresses);
+            handler.disconnect(Component.literal("Вхід підписано для адреси «" + host + "», а не для цього сервера.\n"
+                    + "Підключайся напряму: " + addresses.iterator().next()));
+            return;
+        }
         SabiAuth.Result result;
         try {
             result = nonce == null ? SabiAuth.Result.BAD_SIGNATURE
-                    : SabiAuth.authenticate(store, name, nonce, payload.publicKey(), payload.signature(), requireDiscord);
+                    : SabiAuth.authenticate(store, name, host, nonce, payload.publicKey(), payload.signature(), requireDiscord);
         } catch (IOException e) {
             LOG.error("Sabi Auth: can't save key store", e);
             handler.disconnect(Component.literal("Sabi Auth: помилка сервера, напиши адміну."));
             return;
         }
-        LOG.info("Sabi Auth: {} -> {}", name, result);
+        LOG.info("Sabi Auth: {} -> {} via {}", name, result, host);
+        if (result == SabiAuth.Result.OK) synchronized (seen) {
+            seen.remove(host);
+            seen.add(host);
+            if (seen.size() > 5) seen.remove(seen.iterator().next());
+        }
         switch (result) {
             case OK, REGISTERED -> handler.completeTask(AuthTask.TYPE);
-            case NEEDS_LINK -> hold(handler, name, payload.publicKey());
+            case NEEDS_LINK -> hold(handler, name, host, payload.publicKey());
             case KEY_MISMATCH -> handler.disconnect(Component.literal(
                     "Цей нік зареєстровано з іншим ключем. Перевстановив гру? Попроси адміна скинути ключ."));
             case BAD_SIGNATURE -> handler.disconnect(Component.literal("Sabi Auth: неправильний підпис."));
@@ -499,7 +545,7 @@ public final class SabiAuthFabric implements ModInitializer {
     }
 
     /** New key: keep the connection open on the connect screen with a code to enter in Discord. */
-    private void hold(ServerConfigurationPacketListenerImpl handler, String name, byte[] key) {
+    private void hold(ServerConfigurationPacketListenerImpl handler, String name, String host, byte[] key) {
         if (store.hasKey(name) && store.discordOf(name) == null) {
             // An old player with a new key: a code can't prove it's them (anyone could be holding this key).
             handler.disconnect(Component.literal("Цей нік уже має ключ, але ще не прив'язаний до Discord.\n"
@@ -526,7 +572,7 @@ public final class SabiAuthFabric implements ModInitializer {
         }
         boolean oneClick = discord != null && ServerConfigurationNetworking.canSend(handler, DiscordLogin.TYPE);
         String state = oneClick ? newState() : null;
-        String code = newCode(new Code(name, key, handler, ip, System.currentTimeMillis() + HOLD_MS, state));
+        String code = newCode(new Code(name, key, handler, ip, System.currentTimeMillis() + HOLD_MS, state, host));
         if (oneClick) {
             ServerConfigurationNetworking.send(handler, new Waiting(
                     "Підтверди вхід у браузері (Discord)  ·  або напиши боту Sabi: /link " + code));

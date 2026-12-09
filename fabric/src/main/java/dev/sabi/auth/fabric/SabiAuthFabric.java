@@ -103,12 +103,16 @@ public final class SabiAuthFabric implements ModInitializer {
         @Override public Type<DiscordLogin> type() { return TYPE; }
     }
 
-    /** Client -> server: the authorization code Discord redirected to the client's 127.0.0.1. Untrusted, capped. */
-    public record DiscordCode(String state, String code) implements CustomPacketPayload {
+    /**
+     * Client -> server: the authorization code Discord redirected to the client's 127.0.0.1, plus the PKCE verifier
+     * the client made for it (stands in for a client secret). Untrusted, capped.
+     */
+    public record DiscordCode(String state, String code, String verifier) implements CustomPacketPayload {
         public static final Type<DiscordCode> TYPE = new Type<>(Identifier.fromNamespaceAndPath("sabiauth", "discord_code"));
         public static final StreamCodec<FriendlyByteBuf, DiscordCode> CODEC = StreamCodec.composite(
                 ByteBufCodecs.stringUtf8(64), DiscordCode::state,
                 ByteBufCodecs.stringUtf8(128), DiscordCode::code,
+                ByteBufCodecs.stringUtf8(128), DiscordCode::verifier,
                 DiscordCode::new);
         @Override public Type<DiscordCode> type() { return TYPE; }
     }
@@ -147,10 +151,10 @@ public final class SabiAuthFabric implements ModInitializer {
     /** Settings /sabiauth config may change, with what a valid value looks like (they come in over RCON). */
     static final Map<String, String> SETTINGS = Map.of(
             "requireDiscord", "true|false",
-            "discordClientId", "\\d{15,21}",
             "discordGuildId", "\\d{15,21}",
-            "discordRedirect", "http://127\\.0\\.0\\.1:\\d{4,5}/[A-Za-z0-9/_-]*",
-            "discordSecret", "[A-Za-z0-9_-]{16,128}");
+            // "default": the shared "Sabi" app and its redirect
+            "discordClientId", "default|\\d{15,21}",
+            "discordRedirect", "default|http://127\\.0\\.0\\.1:\\d{4,5}/[A-Za-z0-9/_-]*");
 
     @Override
     public void onInitialize() {
@@ -236,15 +240,15 @@ public final class SabiAuthFabric implements ModInitializer {
         if (requireDiscord) LOG.info("Sabi Auth: Discord mode, one-click login {}", discord != null ? "on" : "off (codes only)");
     }
 
-    /** (Re)reads config.properties and discord.secret; at startup and after /sabiauth config. */
+    /** (Re)reads config.properties; at startup and after /sabiauth config. */
     private void reloadConfig() throws IOException {
         Properties cfg = loadConfig(configDir.resolve("config.properties"));
         boolean require = Boolean.parseBoolean(cfg.getProperty("requireDiscord"));
-        discord = require ? DiscordOAuth.load(cfg, configDir.resolve("discord.secret")) : null;
+        discord = require ? DiscordOAuth.load(cfg) : null;
         requireDiscord = require;
     }
 
-    /** "Config: requireDiscord=…; discordClientId=…; …; discordSecret=set|missing; oneClick=on|off;" — never the secret. */
+    /** "Config: requireDiscord=…; discordClientId=…; discordGuildId=…; discordRedirect=…; oneClick=on|off;" (empty = default). */
     private int showConfig(CommandContext<CommandSourceStack> ctx) {
         Properties cfg;
         try {
@@ -253,18 +257,10 @@ public final class SabiAuthFabric implements ModInitializer {
             ctx.getSource().sendFailure(Component.literal("Can't read config: " + e.getMessage()));
             return 0;
         }
-        Path secret = configDir.resolve("discord.secret");
-        boolean hasSecret;
-        try {
-            hasSecret = Files.exists(secret) && !Files.readString(secret).isBlank();
-        } catch (IOException e) {
-            hasSecret = false;
-        }
         String text = "Config: requireDiscord=" + requireDiscord
                 + "; discordClientId=" + cfg.getProperty("discordClientId", "").trim()
                 + "; discordGuildId=" + cfg.getProperty("discordGuildId", "").trim()
-                + "; discordRedirect=" + cfg.getProperty("discordRedirect", DiscordOAuth.DEFAULT_REDIRECT).trim()
-                + "; discordSecret=" + (hasSecret ? "set" : "missing")
+                + "; discordRedirect=" + cfg.getProperty("discordRedirect", "").trim()
                 + "; oneClick=" + (discord != null ? "on" : "off") + ";";
         ctx.getSource().sendSuccess(() -> Component.literal(text), false);
         return 1;
@@ -280,18 +276,13 @@ public final class SabiAuthFabric implements ModInitializer {
             return 0;
         }
         try {
-            if (key.equals("discordSecret")) {
-                SabiAuth.writeAtomically(configDir.resolve("discord.secret"), value + "\n");
-            } else {
-                setProperty(configDir.resolve("config.properties"), key, value);
-            }
+            setProperty(configDir.resolve("config.properties"), key, value.equals("default") ? "" : value);
             reloadConfig();
         } catch (IOException e) {
             LOG.error("Sabi Auth: can't save config", e);
             source.sendFailure(Component.literal("Can't save config, see the server log."));
             return 0;
         }
-        // Never log or echo the secret itself.
         LOG.info("Sabi Auth: config {} changed by {}", key, source.getTextName());
         return showConfig(ctx);
     }
@@ -321,14 +312,14 @@ public final class SabiAuthFabric implements ModInitializer {
                     # true:  a key the server doesn't know waits on the connect screen with a code; entering the
                     #        code in Discord (Sabi bot: /link <code>) registers it and binds the name to that account.
                     requireDiscord=false
-                    # Optional, with requireDiscord=true: log in with Discord in one click (OAuth2). Needs the app's
-                    # client id, the Discord server (guild) players must be in, and the client secret in the file
-                    # discord.secret next to this one. The redirect must also be listed in the Developer Portal
-                    # (OAuth2 -> Redirects), exactly as written here. All of it can be set with
-                    # /sabiauth config <setting> <value> (console, RCON, Sabi Panel), no restart needed.
-                    discordClientId=
+                    # With requireDiscord=true: log in with Discord in one click (OAuth2 with PKCE, no secrets).
+                    # discordGuildId: your Discord server (right click -> Copy Server ID); its members may play.
+                    # discordClientId: empty = the shared "Sabi" app. Your own app instead: its id, and add the
+                    #   redirect (default http://127.0.0.1:53134/sabiauth) in Developer Portal -> OAuth2 -> Redirects.
+                    # Set with /sabiauth config <setting> <value> (console, RCON, Sabi Panel), no restart needed.
                     discordGuildId=
-                    discordRedirect=http://127.0.0.1:53134/sabiauth
+                    discordClientId=
+                    discordRedirect=
                     """);
         }
         Properties p = new Properties();
@@ -434,7 +425,9 @@ public final class SabiAuthFabric implements ModInitializer {
 
     /** One-click login: the client caught Discord's redirect; swap the code off-thread, finish on the server thread. */
     private void onDiscordCode(MinecraftServer server, ServerConfigurationPacketListenerImpl handler, DiscordCode payload) {
-        if (discord == null || !payload.code().matches("[A-Za-z0-9]{1,128}")) return;
+        DiscordOAuth discord = this.discord;   // one config for the whole exchange, even if reloaded meanwhile
+        if (discord == null || !payload.code().matches("[A-Za-z0-9]{1,128}")
+                || !payload.verifier().matches("[A-Za-z0-9._~-]{43,128}")) return;
         Map.Entry<String, Code> held = null;
         for (Map.Entry<String, Code> e : CODES.entrySet()) {
             Code c = e.getValue();
@@ -444,7 +437,7 @@ public final class SabiAuthFabric implements ModInitializer {
         if (held == null) return;   // timed out, already confirmed, or not ours
         String code = held.getKey();
         Code c = held.getValue();
-        discord.memberId(payload.code()).whenComplete((id, err) -> server.execute(() -> {
+        discord.memberId(payload.code(), payload.verifier()).whenComplete((id, err) -> server.execute(() -> {
             if (CODES.get(code) != c) return;   // gone meanwhile (timeout, /link, disconnect)
             if (err != null) {
                 Throwable cause = err instanceof CompletionException && err.getCause() != null ? err.getCause() : err;

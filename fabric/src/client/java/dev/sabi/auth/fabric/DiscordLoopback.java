@@ -11,6 +11,10 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -28,6 +32,7 @@ import net.minecraft.util.Util;
  * fails with a non-ASCII TEMP path (a Cyrillic user name) unless the JVM gets an extra flag.
  */
 final class DiscordLoopback {
+    private static final SecureRandom RANDOM = new SecureRandom();
     private static ServerSocket current;
 
     private DiscordLoopback() {}
@@ -55,14 +60,26 @@ final class DiscordLoopback {
             return;
         }
         current = socket;
+        // PKCE: only this client knows the verifier; Discord gets its hash now and the server sends the verifier
+        // with the code. It replaces a client secret, so no server needs one.
+        byte[] raw = new byte[32];
+        RANDOM.nextBytes(raw);
+        String verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+        String challenge;
+        try {
+            challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
         String path = redirect.getPath().isEmpty() ? "/" : redirect.getPath();
-        Thread thread = new Thread(() -> serve(socket, path, login, sender), "sabiauth-discord");
+        Thread thread = new Thread(() -> serve(socket, path, login, challenge, verifier, sender), "sabiauth-discord");
         thread.setDaemon(true);
         thread.start();
         // The server gives up after 5 minutes; don't keep a port open longer than that.
         CompletableFuture.delayedExecutor(6, TimeUnit.MINUTES).execute(() -> close(socket));
         // prompt=none: whoever authorized Sabi before gets straight back without clicking anything.
-        Util.getPlatform().openUri(authorize(login, "none"));
+        Util.getPlatform().openUri(authorize(login, challenge, "none"));
     }
 
     /** Joined the world or dropped the connection: the listener isn't needed any more. */
@@ -80,7 +97,8 @@ final class DiscordLoopback {
     }
 
     /** Answers browser requests until the redirect with a code (or a cancel) arrives, or the socket is closed. */
-    private static void serve(ServerSocket socket, String path, SabiAuthFabric.DiscordLogin login, PacketSender sender) {
+    private static void serve(ServerSocket socket, String path, SabiAuthFabric.DiscordLogin login,
+                              String challenge, String verifier, PacketSender sender) {
         boolean retried = false;
         while (!socket.isClosed()) {
             try (Socket s = socket.accept()) {
@@ -103,13 +121,13 @@ final class DiscordLoopback {
                 if (code == null) {
                     if (!retried && !"access_denied".equals(q.get("error"))) {   // prompt=none wasn't enough: ask properly
                         retried = true;
-                        reply(s.getOutputStream(), "302 Found", authorize(login, "consent").toString(), "");
+                        reply(s.getOutputStream(), "302 Found", authorize(login, challenge, "consent").toString(), "");
                         continue;
                     }
-                    reply(s.getOutputStream(), "200 OK", null, "Скасовано. Код для бота Sabi є на екрані гри.");
+                    reply(s.getOutputStream(), "200 OK", null, "Скасовано. Можна ввести код з екрана гри боту сервера або попросити адміна.");
                 } else {
                     reply(s.getOutputStream(), "200 OK", null, "Готово! Повертайся в гру.");
-                    Minecraft.getInstance().execute(() -> sender.sendPacket(new SabiAuthFabric.DiscordCode(login.state(), code)));
+                    Minecraft.getInstance().execute(() -> sender.sendPacket(new SabiAuthFabric.DiscordCode(login.state(), code, verifier)));
                 }
                 close(socket);
             } catch (IOException | IllegalArgumentException e) {
@@ -119,12 +137,13 @@ final class DiscordLoopback {
         }
     }
 
-    private static URI authorize(SabiAuthFabric.DiscordLogin login, String prompt) {
+    private static URI authorize(SabiAuthFabric.DiscordLogin login, String challenge, String prompt) {
         return URI.create("https://discord.com/oauth2/authorize?response_type=code"
                 + "&client_id=" + login.clientId()
                 + "&scope=" + enc("guilds.members.read")
                 + "&redirect_uri=" + enc(login.redirectUri())
                 + "&state=" + login.state()
+                + "&code_challenge=" + challenge + "&code_challenge_method=S256"
                 + "&prompt=" + prompt);
     }
 

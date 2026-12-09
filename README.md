@@ -24,7 +24,7 @@
 1. Fabric Loader для 1.21.11 + [Fabric API](https://modrinth.com/mod/fabric-api).
 2. `sabi-auth-*.jar` з [Releases](https://github.com/sabi-mc/sabi-auth/releases) у `mods/` — на сервері й у кожного гравця.
 3. На сервері: `online-mode=false`, а в `config/sabiauth/config.properties` — `requireDiscord=true` (за замовчуванням `false`: перший ключ ніка запам'ятовується сам).
-4. Вхід одним кліком (необов'язково): у [Developer Portal](https://discord.com/developers/applications) застосунку → OAuth2 → Redirects додати `http://127.0.0.1:53134/sabiauth`; у `config.properties` вписати `discordClientId` і `discordGuildId` (ID Discord-сервера, де мають бути гравці); Client Secret покласти одним рядком у `config/sabiauth/discord.secret`. Без цього лишаються коди через бота.
+4. Вхід одним кліком (необов'язково): у [Developer Portal](https://discord.com/developers/applications) застосунку → OAuth2 → Redirects додати `http://127.0.0.1:53134/sabiauth`; у `config.properties` вписати `discordClientId` і `discordGuildId` (ID Discord-сервера, де мають бути гравці); Client Secret покласти одним рядком у `config/sabiauth/discord.secret`. Без цього лишаються коди через бота. Те саме можна зробити командою `/sabiauth config <ключ> <значення>` (див. нижче) або у вкладці «Налаштування» [Sabi Panel](https://github.com/sabi-mc/sabi/tree/main/panel), без перезапуску сервера.
 
 ## Команди (op рівня 3+, консоль, RCON)
 
@@ -36,6 +36,8 @@
 | `/sabiauth pending` | хто чекає з кодом: `Pending: нік=код;` |
 | `/sabiauth approve <нік>` / `deny` | пустити / відхилити того, хто чекає, без Discord (якщо бот лежить) |
 | `/sabiauth redeem <код> <discordId>` | для бота: підтвердити код |
+| `/sabiauth config` | поточні налаштування одним рядком (секрет — лише `set`/`missing`) |
+| `/sabiauth config <ключ> <значення>` | змінити й застосувати одразу: `requireDiscord`, `discordClientId`, `discordGuildId`, `discordRedirect`, `discordSecret` |
 
 ## Збірка
 

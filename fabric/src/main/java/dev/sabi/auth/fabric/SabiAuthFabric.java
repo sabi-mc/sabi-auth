@@ -16,7 +16,9 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
@@ -137,8 +139,18 @@ public final class SabiAuthFabric implements ModInitializer {
     private static final Map<String, Code> CODES = new ConcurrentHashMap<>();
 
     private KeyStore store;
-    private boolean requireDiscord;
-    private DiscordOAuth discord;   // null: no one-click login, codes only
+    private Path configDir;
+    // Re-read by /sabiauth config at runtime, read from the server and Netty threads: volatile.
+    private volatile boolean requireDiscord;
+    private volatile DiscordOAuth discord;   // null: no one-click login, codes only
+
+    /** Settings /sabiauth config may change, with what a valid value looks like (they come in over RCON). */
+    static final Map<String, String> SETTINGS = Map.of(
+            "requireDiscord", "true|false",
+            "discordClientId", "\\d{15,21}",
+            "discordGuildId", "\\d{15,21}",
+            "discordRedirect", "http://127\\.0\\.0\\.1:\\d{4,5}/[A-Za-z0-9/_-]*",
+            "discordSecret", "[A-Za-z0-9_-]{16,128}");
 
     @Override
     public void onInitialize() {
@@ -149,12 +161,10 @@ public final class SabiAuthFabric implements ModInitializer {
         PayloadTypeRegistry.configurationC2S().register(DiscordCode.TYPE, DiscordCode.CODEC);
 
         // Also runs on clients: the integrated server (singleplayer/LAN) authenticates the same way.
-        Path dir = FabricLoader.getInstance().getConfigDir().resolve("sabiauth");
+        configDir = FabricLoader.getInstance().getConfigDir().resolve("sabiauth");
         try {
-            store = new KeyStore(dir.resolve("keys.properties"));
-            Properties cfg = loadConfig(dir.resolve("config.properties"));
-            requireDiscord = Boolean.parseBoolean(cfg.getProperty("requireDiscord"));
-            discord = requireDiscord ? DiscordOAuth.load(cfg, dir.resolve("discord.secret")) : null;
+            store = new KeyStore(configDir.resolve("keys.properties"));
+            reloadConfig();
         } catch (IOException e) {
             throw new UncheckedIOException("Sabi Auth: can't read config or key store", e);
         }
@@ -200,6 +210,11 @@ public final class SabiAuthFabric implements ModInitializer {
                         .then(playerAction("unlink", store::unlink, false, "%s unlinked from Discord.", "%s is not linked."))
                         .then(playerAction("approve", this::approve, false, "%s let in without Discord.", "%s is not waiting."))
                         .then(playerAction("deny", SabiAuthFabric::deny, false, "%s turned away.", "%s is not waiting."))
+                        // /sabiauth config: one status line; /sabiauth config <setting> <value>: save and apply now
+                        .then(Commands.literal("config").executes(this::showConfig)
+                                .then(Commands.argument("setting", StringArgumentType.word())
+                                        .suggests((ctx, b) -> SharedSuggestionProvider.suggest(SETTINGS.keySet(), b))
+                                        .then(Commands.argument("value", StringArgumentType.greedyString()).executes(this::setConfig))))
                         .then(Commands.literal("pending").executes(ctx -> {
                             // One line: RCON glues separate feedback messages together.
                             StringBuilder text = new StringBuilder("Pending:");
@@ -221,6 +236,81 @@ public final class SabiAuthFabric implements ModInitializer {
         if (requireDiscord) LOG.info("Sabi Auth: Discord mode, one-click login {}", discord != null ? "on" : "off (codes only)");
     }
 
+    /** (Re)reads config.properties and discord.secret; at startup and after /sabiauth config. */
+    private void reloadConfig() throws IOException {
+        Properties cfg = loadConfig(configDir.resolve("config.properties"));
+        boolean require = Boolean.parseBoolean(cfg.getProperty("requireDiscord"));
+        discord = require ? DiscordOAuth.load(cfg, configDir.resolve("discord.secret")) : null;
+        requireDiscord = require;
+    }
+
+    /** "Config: requireDiscord=…; discordClientId=…; …; discordSecret=set|missing; oneClick=on|off;" — never the secret. */
+    private int showConfig(CommandContext<CommandSourceStack> ctx) {
+        Properties cfg;
+        try {
+            cfg = loadConfig(configDir.resolve("config.properties"));
+        } catch (IOException e) {
+            ctx.getSource().sendFailure(Component.literal("Can't read config: " + e.getMessage()));
+            return 0;
+        }
+        Path secret = configDir.resolve("discord.secret");
+        boolean hasSecret;
+        try {
+            hasSecret = Files.exists(secret) && !Files.readString(secret).isBlank();
+        } catch (IOException e) {
+            hasSecret = false;
+        }
+        String text = "Config: requireDiscord=" + requireDiscord
+                + "; discordClientId=" + cfg.getProperty("discordClientId", "").trim()
+                + "; discordGuildId=" + cfg.getProperty("discordGuildId", "").trim()
+                + "; discordRedirect=" + cfg.getProperty("discordRedirect", DiscordOAuth.DEFAULT_REDIRECT).trim()
+                + "; discordSecret=" + (hasSecret ? "set" : "missing")
+                + "; oneClick=" + (discord != null ? "on" : "off") + ";";
+        ctx.getSource().sendSuccess(() -> Component.literal(text), false);
+        return 1;
+    }
+
+    private int setConfig(CommandContext<CommandSourceStack> ctx) {
+        String key = StringArgumentType.getString(ctx, "setting");
+        String value = StringArgumentType.getString(ctx, "value").strip();
+        CommandSourceStack source = ctx.getSource();
+        String pattern = SETTINGS.get(key);
+        if (pattern == null || !value.matches(pattern)) {
+            source.sendFailure(Component.literal(pattern == null ? "Unknown setting " + key : "Bad value for " + key));
+            return 0;
+        }
+        try {
+            if (key.equals("discordSecret")) {
+                SabiAuth.writeAtomically(configDir.resolve("discord.secret"), value + "\n");
+            } else {
+                setProperty(configDir.resolve("config.properties"), key, value);
+            }
+            reloadConfig();
+        } catch (IOException e) {
+            LOG.error("Sabi Auth: can't save config", e);
+            source.sendFailure(Component.literal("Can't save config, see the server log."));
+            return 0;
+        }
+        // Never log or echo the secret itself.
+        LOG.info("Sabi Auth: config {} changed by {}", key, source.getTextName());
+        return showConfig(ctx);
+    }
+
+    /** Replaces the key's line in place (comments and order stay), or appends it. */
+    private static void setProperty(Path file, String key, String value) throws IOException {
+        loadConfig(file);   // creates it with defaults if missing
+        List<String> lines = new ArrayList<>(Files.readAllLines(file));
+        boolean found = false;
+        for (int i = 0; i < lines.size(); i++) {
+            if (lines.get(i).matches("\\s*" + key + "\\s*[=:].*")) {
+                lines.set(i, key + "=" + value);
+                found = true;
+            }
+        }
+        if (!found) lines.add(key + "=" + value);
+        SabiAuth.writeAtomically(file, String.join("\n", lines) + "\n");
+    }
+
     /** Reads the config, creating it with defaults on first start so admins can find the switch. */
     private static Properties loadConfig(Path file) throws IOException {
         if (!Files.exists(file)) {
@@ -234,7 +324,8 @@ public final class SabiAuthFabric implements ModInitializer {
                     # Optional, with requireDiscord=true: log in with Discord in one click (OAuth2). Needs the app's
                     # client id, the Discord server (guild) players must be in, and the client secret in the file
                     # discord.secret next to this one. The redirect must also be listed in the Developer Portal
-                    # (OAuth2 -> Redirects), exactly as written here.
+                    # (OAuth2 -> Redirects), exactly as written here. All of it can be set with
+                    # /sabiauth config <setting> <value> (console, RCON, Sabi Panel), no restart needed.
                     discordClientId=
                     discordGuildId=
                     discordRedirect=http://127.0.0.1:53134/sabiauth

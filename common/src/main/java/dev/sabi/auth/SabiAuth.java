@@ -118,7 +118,7 @@ public final class SabiAuth {
     }
 
     /** Temp file + atomic move: a crash mid-write must not leave a half-written key or store. */
-    static void writeAtomically(Path file, String content) throws IOException {
+    public static void writeAtomically(Path file, String content) throws IOException {
         Path dir = file.toAbsolutePath().getParent();
         Files.createDirectories(dir);
         Path tmp = Files.createTempFile(dir, file.getFileName().toString(), ".tmp");

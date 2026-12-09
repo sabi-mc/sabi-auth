@@ -1,11 +1,12 @@
 package dev.sabi.auth.fabric;
 
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -22,9 +23,12 @@ import net.minecraft.util.Util;
  * Client side of "log in with Discord": opens Discord's own authorize page in the browser and catches its redirect
  * on 127.0.0.1 (nothing listens on other interfaces, nothing is reachable from outside), then hands the code to
  * the game server, which swaps it with its client secret. Never touches the Discord app, its token or its files.
+ * <p>
+ * A plain blocking ServerSocket, not com.sun.net.httpserver: that one opens an NIO selector, which on Windows
+ * fails with a non-ASCII TEMP path (a Cyrillic user name) unless the JVM gets an extra flag.
  */
 final class DiscordLoopback {
-    private static HttpServer current;
+    private static ServerSocket current;
 
     private DiscordLoopback() {}
 
@@ -43,61 +47,76 @@ final class DiscordLoopback {
             SabiAuthFabric.LOG.warn("Sabi Auth: ignoring a malformed Discord login request");
             return;
         }
-        HttpServer server;
+        ServerSocket socket;
         try {
-            server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), redirect.getPort()), 4);
+            socket = new ServerSocket(redirect.getPort(), 4, InetAddress.getLoopbackAddress());
         } catch (IOException e) {   // port taken: the code on the connect screen still works
             SabiAuthFabric.LOG.warn("Sabi Auth: can't listen on 127.0.0.1:{} for Discord: {}", redirect.getPort(), e.toString());
             return;
         }
-        boolean[] retried = {false};
-        server.createContext(redirect.getPath().isEmpty() ? "/" : redirect.getPath(), ex -> {
-            Map<String, String> q = query(ex.getRequestURI().getRawQuery());
-            if (!login.state().equals(q.get("state"))) {
-                page(ex, 400, "Це посилання не від цього входу.");
-                return;
-            }
-            String code = q.get("code");
-            if (code == null) {
-                String error = q.getOrDefault("error", "");
-                if (!retried[0] && !error.equals("access_denied")) {   // prompt=none wasn't enough: ask properly
-                    retried[0] = true;
-                    ex.getResponseHeaders().add("Location", authorize(login, "consent").toString());
-                    ex.sendResponseHeaders(302, -1);
-                    ex.close();
-                    return;
-                }
-                page(ex, 200, "Скасовано. Код для бота Sabi є на екрані гри.");
-                stopSoon(server);
-                return;
-            }
-            page(ex, 200, "Готово! Повертайся в гру.");
-            Minecraft.getInstance().execute(() -> sender.sendPacket(new SabiAuthFabric.DiscordCode(login.state(), code)));
-            stopSoon(server);
-        });
-        server.start();
-        current = server;
+        current = socket;
+        String path = redirect.getPath().isEmpty() ? "/" : redirect.getPath();
+        Thread thread = new Thread(() -> serve(socket, path, login, sender), "sabiauth-discord");
+        thread.setDaemon(true);
+        thread.start();
         // The server gives up after 5 minutes; don't keep a port open longer than that.
-        CompletableFuture.delayedExecutor(6, TimeUnit.MINUTES).execute(() -> stop(server));
+        CompletableFuture.delayedExecutor(6, TimeUnit.MINUTES).execute(() -> close(socket));
         // prompt=none: whoever authorized Sabi before gets straight back without clicking anything.
         Util.getPlatform().openUri(authorize(login, "none"));
     }
 
     /** Joined the world or dropped the connection: the listener isn't needed any more. */
     static synchronized void stop() {
-        if (current != null) {
-            stopSoon(current);
-            current = null;
+        if (current != null) close(current);
+    }
+
+    private static synchronized void close(ServerSocket socket) {
+        if (current == socket) current = null;
+        try {
+            socket.close();
+        } catch (IOException ignored) {
+            // closing anyway
         }
     }
 
-    private static synchronized void stop(HttpServer server) {
-        if (current == server) current = null;
-        server.stop(0);
-    }
-
-    private static void stopSoon(HttpServer server) {   // stop() blocks; let the reply finish first
-        CompletableFuture.runAsync(() -> server.stop(1));
+    /** Answers browser requests until the redirect with a code (or a cancel) arrives, or the socket is closed. */
+    private static void serve(ServerSocket socket, String path, SabiAuthFabric.DiscordLogin login, PacketSender sender) {
+        boolean retried = false;
+        while (!socket.isClosed()) {
+            try (Socket s = socket.accept()) {
+                s.setSoTimeout(5000);
+                BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII));
+                String line = in.readLine();                       // "GET /sabiauth?code=…&state=… HTTP/1.1"
+                String[] parts = line == null ? new String[0] : line.split(" ");
+                if (parts.length < 2 || !parts[0].equals("GET")) continue;
+                URI target = URI.create(parts[1]);
+                if (!path.equals(target.getRawPath())) {           // favicon and the like
+                    reply(s.getOutputStream(), "404 Not Found", null, "");
+                    continue;
+                }
+                Map<String, String> q = query(target.getRawQuery());
+                if (!login.state().equals(q.get("state"))) {
+                    reply(s.getOutputStream(), "400 Bad Request", null, "Це посилання не від цього входу.");
+                    continue;
+                }
+                String code = q.get("code");
+                if (code == null) {
+                    if (!retried && !"access_denied".equals(q.get("error"))) {   // prompt=none wasn't enough: ask properly
+                        retried = true;
+                        reply(s.getOutputStream(), "302 Found", authorize(login, "consent").toString(), "");
+                        continue;
+                    }
+                    reply(s.getOutputStream(), "200 OK", null, "Скасовано. Код для бота Sabi є на екрані гри.");
+                } else {
+                    reply(s.getOutputStream(), "200 OK", null, "Готово! Повертайся в гру.");
+                    Minecraft.getInstance().execute(() -> sender.sendPacket(new SabiAuthFabric.DiscordCode(login.state(), code)));
+                }
+                close(socket);
+            } catch (IOException | IllegalArgumentException e) {
+                if (socket.isClosed()) return;   // stop() or timeout
+                SabiAuthFabric.LOG.debug("Sabi Auth: bad request on the Discord listener: {}", e.toString());
+            }
+        }
     }
 
     private static URI authorize(SabiAuthFabric.DiscordLogin login, String prompt) {
@@ -109,15 +128,16 @@ final class DiscordLoopback {
                 + "&prompt=" + prompt);
     }
 
-    private static void page(HttpExchange ex, int status, String text) throws IOException {
-        byte[] body = ("<!doctype html><meta charset=utf-8><title>Sabi Auth</title>"
+    private static void reply(OutputStream out, String status, String location, String text) throws IOException {
+        byte[] body = text.isEmpty() ? new byte[0] : ("<!doctype html><meta charset=utf-8><title>Sabi Auth</title>"
                 + "<body style=\"background:#16181d;color:#e8d6c8;font:20px sans-serif;display:grid;place-items:center;height:90vh\">"
                 + "<p>" + text + "</p>").getBytes(StandardCharsets.UTF_8);
-        ex.getResponseHeaders().add("Content-Type", "text/html; charset=utf-8");
-        ex.sendResponseHeaders(status, body.length);
-        try (OutputStream out = ex.getResponseBody()) {
-            out.write(body);
-        }
+        String head = "HTTP/1.1 " + status + "\r\n"
+                + (location != null ? "Location: " + location + "\r\n" : "")
+                + "Content-Type: text/html; charset=utf-8\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n\r\n";
+        out.write(head.getBytes(StandardCharsets.US_ASCII));
+        out.write(body);
+        out.flush();
     }
 
     private static Map<String, String> query(String raw) {

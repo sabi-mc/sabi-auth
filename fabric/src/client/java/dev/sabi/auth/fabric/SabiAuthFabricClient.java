@@ -5,7 +5,9 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.security.KeyPair;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.networking.v1.ClientConfigurationConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientConfigurationNetworking;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ConnectScreen;
@@ -36,5 +38,11 @@ public final class SabiAuthFabricClient implements ClientModInitializer {
                         screen.updateStatus(Component.literal(payload.message()));
                     }
                 }));
+
+        // One-click login: open Discord's authorize page, catch the redirect, pass the code on.
+        ClientConfigurationNetworking.registerGlobalReceiver(SabiAuthFabric.DiscordLogin.TYPE, (payload, context) ->
+                DiscordLoopback.start(payload, context.responseSender()));
+        ClientConfigurationConnectionEvents.DISCONNECT.register((handler, client) -> DiscordLoopback.stop());
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> DiscordLoopback.stop());
     }
 }

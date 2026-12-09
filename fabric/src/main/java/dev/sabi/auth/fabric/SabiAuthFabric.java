@@ -10,14 +10,18 @@ import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.TreeMap;
+import java.util.concurrent.CompletionException;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
@@ -40,6 +44,7 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ConfigurationTask;
 import net.minecraft.server.network.ServerConfigurationPacketListenerImpl;
@@ -53,6 +58,8 @@ import org.slf4j.LoggerFactory;
  * Discord mode (requireDiscord=true): a key the server doesn't know yet is never trusted on its own. The player
  * waits on the connect screen with a one-time code; entering it in Discord (the bot calls /sabiauth redeem)
  * registers that key and binds the name to that Discord account, and the player gets in right away.
+ * With Discord OAuth2 configured the client also opens Discord's authorize page itself: one click (none at all
+ * when the player has authorized before) and the same thing happens without typing the code.
  */
 public final class SabiAuthFabric implements ModInitializer {
     static final Logger LOG = LoggerFactory.getLogger("sabiauth");
@@ -83,6 +90,27 @@ public final class SabiAuthFabric implements ModInitializer {
         @Override public Type<Waiting> type() { return TYPE; }
     }
 
+    /** Server -> client: log in with Discord. The client builds the URL itself, so the host is always discord.com. */
+    public record DiscordLogin(String clientId, String redirectUri, String state) implements CustomPacketPayload {
+        public static final Type<DiscordLogin> TYPE = new Type<>(Identifier.fromNamespaceAndPath("sabiauth", "discord_login"));
+        public static final StreamCodec<FriendlyByteBuf, DiscordLogin> CODEC = StreamCodec.composite(
+                ByteBufCodecs.stringUtf8(32), DiscordLogin::clientId,
+                ByteBufCodecs.stringUtf8(128), DiscordLogin::redirectUri,
+                ByteBufCodecs.stringUtf8(64), DiscordLogin::state,
+                DiscordLogin::new);
+        @Override public Type<DiscordLogin> type() { return TYPE; }
+    }
+
+    /** Client -> server: the authorization code Discord redirected to the client's 127.0.0.1. Untrusted, capped. */
+    public record DiscordCode(String state, String code) implements CustomPacketPayload {
+        public static final Type<DiscordCode> TYPE = new Type<>(Identifier.fromNamespaceAndPath("sabiauth", "discord_code"));
+        public static final StreamCodec<FriendlyByteBuf, DiscordCode> CODEC = StreamCodec.composite(
+                ByteBufCodecs.stringUtf8(64), DiscordCode::state,
+                ByteBufCodecs.stringUtf8(128), DiscordCode::code,
+                DiscordCode::new);
+        @Override public Type<DiscordCode> type() { return TYPE; }
+    }
+
     record AuthTask(byte[] nonce) implements ConfigurationTask {
         static final Type TYPE = new Type("sabiauth:auth");
         @Override public void start(Consumer<Packet<?>> sender) {
@@ -91,8 +119,11 @@ public final class SabiAuthFabric implements ModInitializer {
         @Override public Type type() { return TYPE; }
     }
 
-    /** A one-time code. With a handler: a new key waiting on the connect screen. Without: an in-game link code. */
-    record Code(String name, byte[] key, ServerConfigurationPacketListenerImpl handler, String ip, long deadline) {}
+    /**
+     * A one-time code. With a handler: a new key waiting on the connect screen (state: its Discord OAuth2 state).
+     * Without: an in-game link code.
+     */
+    record Code(String name, byte[] key, ServerConfigurationPacketListenerImpl handler, String ip, long deadline, String state) {}
 
     static final long HOLD_MS = 5 * 60_000L, LINK_MS = 10 * 60_000L;
     // Anti-spam: unknown keys hold connections, so cap them (players with a known key never wait).
@@ -107,18 +138,23 @@ public final class SabiAuthFabric implements ModInitializer {
 
     private KeyStore store;
     private boolean requireDiscord;
+    private DiscordOAuth discord;   // null: no one-click login, codes only
 
     @Override
     public void onInitialize() {
         PayloadTypeRegistry.configurationS2C().register(Challenge.TYPE, Challenge.CODEC);
         PayloadTypeRegistry.configurationS2C().register(Waiting.TYPE, Waiting.CODEC);
         PayloadTypeRegistry.configurationC2S().register(Response.TYPE, Response.CODEC);
+        PayloadTypeRegistry.configurationS2C().register(DiscordLogin.TYPE, DiscordLogin.CODEC);
+        PayloadTypeRegistry.configurationC2S().register(DiscordCode.TYPE, DiscordCode.CODEC);
 
         // Also runs on clients: the integrated server (singleplayer/LAN) authenticates the same way.
         Path dir = FabricLoader.getInstance().getConfigDir().resolve("sabiauth");
         try {
             store = new KeyStore(dir.resolve("keys.properties"));
-            requireDiscord = Boolean.parseBoolean(loadConfig(dir.resolve("config.properties")).getProperty("requireDiscord"));
+            Properties cfg = loadConfig(dir.resolve("config.properties"));
+            requireDiscord = Boolean.parseBoolean(cfg.getProperty("requireDiscord"));
+            discord = requireDiscord ? DiscordOAuth.load(cfg, dir.resolve("discord.secret")) : null;
         } catch (IOException e) {
             throw new UncheckedIOException("Sabi Auth: can't read config or key store", e);
         }
@@ -150,7 +186,7 @@ public final class SabiAuthFabric implements ModInitializer {
             ServerPlayer player = handler.getPlayer();
             String name = player.getGameProfile().name();
             if (!requireDiscord || store.discordOf(name) != null) return;
-            String code = newCode(new Code(name, null, null, null, System.currentTimeMillis() + LINK_MS));
+            String code = newCode(new Code(name, null, null, null, System.currentTimeMillis() + LINK_MS, null));
             player.sendSystemMessage(Component.literal("Прив'яжи нік до Discord: напиши боту ")
                     .append(Component.literal("/link " + code).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
                     .append(Component.literal(" (код діє 10 хв)")));
@@ -180,6 +216,9 @@ public final class SabiAuthFabric implements ModInitializer {
         // Receivers run on the Netty thread; config tasks belong to the server thread.
         ServerConfigurationNetworking.registerGlobalReceiver(Response.TYPE, (payload, context) ->
                 context.server().execute(() -> handleResponse(context.networkHandler(), payload)));
+        ServerConfigurationNetworking.registerGlobalReceiver(DiscordCode.TYPE, (payload, context) ->
+                context.server().execute(() -> onDiscordCode(context.server(), context.networkHandler(), payload)));
+        if (requireDiscord) LOG.info("Sabi Auth: Discord mode, one-click login {}", discord != null ? "on" : "off (codes only)");
     }
 
     /** Reads the config, creating it with defaults on first start so admins can find the switch. */
@@ -192,6 +231,13 @@ public final class SabiAuthFabric implements ModInitializer {
                     # true:  a key the server doesn't know waits on the connect screen with a code; entering the
                     #        code in Discord (Sabi bot: /link <code>) registers it and binds the name to that account.
                     requireDiscord=false
+                    # Optional, with requireDiscord=true: log in with Discord in one click (OAuth2). Needs the app's
+                    # client id, the Discord server (guild) players must be in, and the client secret in the file
+                    # discord.secret next to this one. The redirect must also be listed in the Developer Portal
+                    # (OAuth2 -> Redirects), exactly as written here.
+                    discordClientId=
+                    discordGuildId=
+                    discordRedirect=http://127.0.0.1:53134/sabiauth
                     """);
         }
         Properties p = new Properties();
@@ -274,17 +320,7 @@ public final class SabiAuthFabric implements ModInitializer {
         Code c = code.matches("\\d{6}") && discord.matches("\\d{15,21}") ? CODES.get(code) : null;
         String result;
         try {
-            if (c == null) {
-                result = "ERR bad-code";
-            } else {
-                KeyStore.Link link = c.handler() != null ? store.enroll(c.name(), c.key(), discord) : store.link(c.name(), discord);
-                if (link == KeyStore.Link.OK && CODES.remove(code, c)) {
-                    if (c.handler() != null) c.handler().completeTask(AuthTask.TYPE);
-                    result = (c.handler() != null ? "OK joined " : "OK linked ") + c.name();
-                } else {
-                    result = "ERR " + (link == KeyStore.Link.OTHER_OWNER ? "other-owner " : "old-key ") + c.name();
-                }
-            }
+            result = c == null ? "ERR bad-code" : confirm(code, c, discord);
         } catch (IOException e) {
             LOG.error("Sabi Auth: can't save key store", e);
             result = "ERR server";
@@ -293,6 +329,64 @@ public final class SabiAuthFabric implements ModInitializer {
         String text = result;
         source.sendSuccess(() -> Component.literal(text), false);
         return result.startsWith("OK") ? 1 : 0;
+    }
+
+    /** Discord account {@code discord} vouches for code {@code code}: "OK joined|linked name" or "ERR reason name". */
+    private String confirm(String code, Code c, String discord) throws IOException {
+        KeyStore.Link link = c.handler() != null ? store.enroll(c.name(), c.key(), discord) : store.link(c.name(), discord);
+        if (link == KeyStore.Link.OK && CODES.remove(code, c)) {
+            if (c.handler() != null) c.handler().completeTask(AuthTask.TYPE);
+            return (c.handler() != null ? "OK joined " : "OK linked ") + c.name();
+        }
+        return "ERR " + (link == KeyStore.Link.OTHER_OWNER ? "other-owner " : "old-key ") + c.name();
+    }
+
+    /** One-click login: the client caught Discord's redirect; swap the code off-thread, finish on the server thread. */
+    private void onDiscordCode(MinecraftServer server, ServerConfigurationPacketListenerImpl handler, DiscordCode payload) {
+        if (discord == null || !payload.code().matches("[A-Za-z0-9]{1,128}")) return;
+        Map.Entry<String, Code> held = null;
+        for (Map.Entry<String, Code> e : CODES.entrySet()) {
+            Code c = e.getValue();
+            if (c.handler() == handler && c.state() != null && MessageDigest.isEqual(
+                    c.state().getBytes(StandardCharsets.UTF_8), payload.state().getBytes(StandardCharsets.UTF_8))) held = e;
+        }
+        if (held == null) return;   // timed out, already confirmed, or not ours
+        String code = held.getKey();
+        Code c = held.getValue();
+        discord.memberId(payload.code()).whenComplete((id, err) -> server.execute(() -> {
+            if (CODES.get(code) != c) return;   // gone meanwhile (timeout, /link, disconnect)
+            if (err != null) {
+                Throwable cause = err instanceof CompletionException && err.getCause() != null ? err.getCause() : err;
+                if (cause instanceof DiscordOAuth.NotMember) {
+                    CODES.remove(code, c);
+                    LOG.info("Sabi Auth: {} authorized with Discord but isn't on the server", c.name());
+                    handler.disconnect(Component.literal("Тебе немає на нашому Discord-сервері.\n"
+                            + "Зайди туди (попроси запрошення в друзів) і підключайся ще раз."));
+                } else {
+                    LOG.warn("Sabi Auth: Discord login for {} failed: {}", c.name(), cause.toString());
+                    ServerConfigurationNetworking.send(handler, new Waiting(
+                            "Discord не відповів. Напиши боту Sabi: /link " + code));
+                }
+                return;
+            }
+            String result;
+            try {
+                result = confirm(code, c, id);
+            } catch (IOException e) {
+                LOG.error("Sabi Auth: can't save key store", e);
+                handler.disconnect(Component.literal("Sabi Auth: помилка сервера, напиши адміну."));
+                return;
+            }
+            LOG.info("Sabi Auth: Discord login by {} -> {}", id, result);
+            if (result.startsWith("ERR other-owner")) {
+                CODES.remove(code, c);
+                handler.disconnect(Component.literal("Цей нік прив'язаний до іншого Discord-акаунта."));
+            } else if (result.startsWith("ERR")) {
+                CODES.remove(code, c);
+                handler.disconnect(Component.literal("Цей нік уже має ключ, але ще не прив'язаний до Discord.\n"
+                        + "Зайди зі своєї старої гри і прив'яжи Discord кодом із чату."));
+            }
+        }));
     }
 
     // ---------------------------------------------------------------- login
@@ -346,8 +440,23 @@ public final class SabiAuthFabric implements ModInitializer {
             handler.disconnect(Component.literal("Забагато входів чекають підтвердження. Спробуй за кілька хвилин."));
             return;
         }
-        String code = newCode(new Code(name, key, handler, ip, System.currentTimeMillis() + HOLD_MS));
-        ServerConfigurationNetworking.send(handler, new Waiting("Код: " + code + "  ·  напиши боту Sabi в Discord: /link " + code));
+        boolean oneClick = discord != null && ServerConfigurationNetworking.canSend(handler, DiscordLogin.TYPE);
+        String state = oneClick ? newState() : null;
+        String code = newCode(new Code(name, key, handler, ip, System.currentTimeMillis() + HOLD_MS, state));
+        if (oneClick) {
+            ServerConfigurationNetworking.send(handler, new Waiting(
+                    "Підтверди вхід у браузері (Discord)  ·  або напиши боту Sabi: /link " + code));
+            ServerConfigurationNetworking.send(handler, new DiscordLogin(discord.clientId, discord.redirect, state));
+        } else {
+            ServerConfigurationNetworking.send(handler, new Waiting("Код: " + code + "  ·  напиши боту Sabi в Discord: /link " + code));
+        }
+    }
+
+    /** OAuth2 state: ties Discord's redirect to this one waiting connection. */
+    private static String newState() {
+        byte[] b = new byte[24];
+        RANDOM.nextBytes(b);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(b);
     }
 
     private static String ip(ServerConfigurationPacketListenerImpl handler) {

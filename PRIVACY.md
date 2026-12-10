@@ -67,12 +67,12 @@ Discord. Це бачить адмін сервера (як і твою IP-адр
 
 ## Як перевірити самому
 
-- Весь мережевий код — у двох файлах:
-  [`DiscordLoopback.java`](fabric/src/client/java/dev/sabi/auth/fabric/DiscordLoopback.java) (клієнт) і
-  [`DiscordOAuth.java`](fabric/src/main/java/dev/sabi/auth/fabric/DiscordOAuth.java) (сервер).
-  Пошук `URI.create`, `HttpRequest`, `ServerSocket` по репозиторію знаходить лише їх.
-- Робота з файлами — `SabiAuth.loadOrCreateKey` / `writeAtomically` і `KeyStore` у `common/`, та конфіг у
-  `SabiAuthFabric.java`.
+- Весь мережевий код — у двох файлах, спільних для всіх лоадерів:
+  [`DiscordLoopback.java`](common/src/main/java/dev/sabi/auth/DiscordLoopback.java) (клієнт) і
+  [`DiscordOAuth.java`](common/src/main/java/dev/sabi/auth/DiscordOAuth.java) (сервер).
+  Пошук `URI.create`, `openConnection`, `ServerSocket` по репозиторію знаходить лише їх.
+- Робота з файлами — `SabiAuth.loadOrCreateKey` / `writeAtomically`, `KeyStore` і конфіг в `AuthServer.java`, усе в `common/`.
+  Шари під Fabric, NeoForge і Forge лише передають пакети й команди.
 - Криптографія — лише вбудована в Java (Ed25519, SHA-256), власної немає.
 - Jar можна зібрати самому: `.\gradlew.bat build`. У кожному релізі вказано SHA-256 jar-файлу.
 

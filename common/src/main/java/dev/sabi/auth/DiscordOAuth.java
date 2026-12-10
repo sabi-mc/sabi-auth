@@ -88,7 +88,7 @@ final class DiscordOAuth {
         HttpURLConnection c = (HttpURLConnection) URI.create(url).toURL().openConnection();
         c.setConnectTimeout(10_000);
         c.setReadTimeout(15_000);
-        c.setRequestProperty("User-Agent", "DiscordBot (sabi-auth, 0.7)");
+        c.setRequestProperty("User-Agent", "DiscordBot (sabi-auth, 0.8)");
         return c;
     }
 

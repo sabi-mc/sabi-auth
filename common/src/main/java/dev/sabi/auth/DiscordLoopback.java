@@ -1,6 +1,5 @@
-package dev.sabi.auth.fabric;
+package dev.sabi.auth;
 
-import dev.sabi.auth.SabiAuth;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -20,26 +19,33 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import net.fabricmc.fabric.api.networking.v1.PacketSender;
-import net.minecraft.client.Minecraft;
-import net.minecraft.util.Util;
+import java.util.function.Consumer;
 
 /**
  * Client side of "log in with Discord": opens Discord's own authorize page in the browser and catches its redirect
  * on 127.0.0.1 (nothing listens on other interfaces, nothing is reachable from outside), then hands the code to
- * the game server, which swaps it with its client secret. Never touches the Discord app, its token or its files.
+ * the game server, which swaps it (PKCE, no secret anywhere). Never touches the Discord app, its token or its files.
+ * No Minecraft classes: the loader layer passes how to open the browser and how to send the code.
  * <p>
  * A plain blocking ServerSocket, not com.sun.net.httpserver: that one opens an NIO selector, which on Windows
  * fails with a non-ASCII TEMP path (a Cyrillic user name) unless the JVM gets an extra flag.
  */
-final class DiscordLoopback {
+public final class DiscordLoopback {
+    /** Sends the caught code to the game server (the loader layer picks the thread). */
+    public interface CodeSink { void send(String state, String code, String verifier); }
+
+    private record Login(String clientId, String redirectUri, String state) {}
+
     private static final SecureRandom RANDOM = new SecureRandom();
     private static ServerSocket current;
 
     private DiscordLoopback() {}
 
-    static synchronized void start(SabiAuthFabric.DiscordLogin login, String host, PacketSender sender) {
+    /** The server's discord_login: open Discord's authorize page and wait for its redirect. */
+    public static synchronized void start(String clientId, String redirectUri, String state, String host,
+                                          Consumer<URI> openBrowser, CodeSink sink) {
         stop();
+        Login login = new Login(clientId, redirectUri, state);
         URI redirect;
         try {
             redirect = URI.create(login.redirectUri());
@@ -50,14 +56,14 @@ final class DiscordLoopback {
         if (redirect == null || !"http".equals(redirect.getScheme()) || !"127.0.0.1".equals(redirect.getHost())
                 || redirect.getPort() < 1024 || !login.clientId().matches("\\d{15,21}")
                 || !login.state().matches("[A-Za-z0-9_-]{16,64}")) {
-            SabiAuthFabric.LOG.warn("Sabi Auth: ignoring a malformed Discord login request");
+            AuthServer.LOG.warn("Sabi Auth: ignoring a malformed Discord login request");
             return;
         }
         ServerSocket socket;
         try {
             socket = new ServerSocket(redirect.getPort(), 4, InetAddress.getLoopbackAddress());
         } catch (IOException e) {   // port taken: the code on the connect screen still works
-            SabiAuthFabric.LOG.warn("Sabi Auth: can't listen on 127.0.0.1:{} for Discord: {}", redirect.getPort(), e.toString());
+            AuthServer.LOG.warn("Sabi Auth: can't listen on 127.0.0.1:{} for Discord: {}", redirect.getPort(), e.toString());
             return;
         }
         current = socket;
@@ -75,17 +81,17 @@ final class DiscordLoopback {
             throw new IllegalStateException("SHA-256 unavailable", e);
         }
         String path = redirect.getPath().isEmpty() ? "/" : redirect.getPath();
-        Thread thread = new Thread(() -> serve(socket, path, login, challenge, verifier, sender), "sabiauth-discord");
+        Thread thread = new Thread(() -> serve(socket, path, login, challenge, verifier, sink), "sabiauth-discord");
         thread.setDaemon(true);
         thread.start();
         // The server gives up after 5 minutes; don't keep a port open longer than that.
         CompletableFuture.delayedExecutor(6, TimeUnit.MINUTES).execute(() -> close(socket));
         // prompt=none: whoever authorized Sabi before gets straight back without clicking anything.
-        Util.getPlatform().openUri(authorize(login, challenge, "none"));
+        openBrowser.accept(authorize(login, challenge, "none"));
     }
 
     /** Joined the world or dropped the connection: the listener isn't needed any more. */
-    static synchronized void stop() {
+    public static synchronized void stop() {
         if (current != null) close(current);
     }
 
@@ -99,8 +105,8 @@ final class DiscordLoopback {
     }
 
     /** Answers browser requests until the redirect with a code (or a cancel) arrives, or the socket is closed. */
-    private static void serve(ServerSocket socket, String path, SabiAuthFabric.DiscordLogin login,
-                              String challenge, String verifier, PacketSender sender) {
+    private static void serve(ServerSocket socket, String path, Login login,
+                              String challenge, String verifier, CodeSink sink) {
         boolean retried = false;
         while (!socket.isClosed()) {
             try (Socket s = socket.accept()) {
@@ -129,17 +135,17 @@ final class DiscordLoopback {
                     reply(s.getOutputStream(), "200 OK", null, "Скасовано. Можна ввести код з екрана гри боту сервера або попросити адміна.");
                 } else {
                     reply(s.getOutputStream(), "200 OK", null, "Готово! Повертайся в гру.");
-                    Minecraft.getInstance().execute(() -> sender.sendPacket(new SabiAuthFabric.DiscordCode(login.state(), code, verifier)));
+                    sink.send(login.state(), code, verifier);
                 }
                 close(socket);
             } catch (IOException | IllegalArgumentException e) {
                 if (socket.isClosed()) return;   // stop() or timeout
-                SabiAuthFabric.LOG.debug("Sabi Auth: bad request on the Discord listener: {}", e.toString());
+                AuthServer.LOG.debug("Sabi Auth: bad request on the Discord listener: {}", e.toString());
             }
         }
     }
 
-    private static URI authorize(SabiAuthFabric.DiscordLogin login, String challenge, String prompt) {
+    private static URI authorize(Login login, String challenge, String prompt) {
         return URI.create("https://discord.com/oauth2/authorize?response_type=code"
                 + "&client_id=" + login.clientId()
                 + "&scope=" + enc("guilds.members.read")

@@ -1,5 +1,6 @@
 package dev.sabi.auth.fabric;
 
+import dev.sabi.auth.DiscordLoopback;
 import dev.sabi.auth.SabiAuth;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -12,6 +13,7 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.Util;
 
 /** Client side: answers the server's challenge with this install's key (created on first launch). */
 public final class SabiAuthFabricClient implements ClientModInitializer {
@@ -46,8 +48,10 @@ public final class SabiAuthFabricClient implements ClientModInitializer {
                 }));
 
         // One-click login: open Discord's authorize page, catch the redirect, pass the code on.
-        ClientConfigurationNetworking.registerGlobalReceiver(SabiAuthFabric.DiscordLogin.TYPE, (payload, context) ->
-                DiscordLoopback.start(payload, host, context.responseSender()));
+        ClientConfigurationNetworking.registerGlobalReceiver(SabiAuthFabric.DiscordLogin.TYPE, (p, context) ->
+                DiscordLoopback.start(p.clientId(), p.redirectUri(), p.state(), host, uri -> Util.getPlatform().openUri(uri),
+                        (state, code, verifier) -> Minecraft.getInstance().execute(() ->
+                                context.responseSender().sendPacket(new SabiAuthFabric.DiscordCode(state, code, verifier)))));
         ClientConfigurationConnectionEvents.DISCONNECT.register((handler, client) -> DiscordLoopback.stop());
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> DiscordLoopback.stop());
     }

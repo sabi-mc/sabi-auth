@@ -1,0 +1,419 @@
+package dev.sabi.auth;
+
+import java.io.IOException;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Server side of Sabi Auth, the same on every loader and Minecraft version: login checks, the Discord hold, codes,
+ * config and the admin commands' logic. A loader layer moves packets and implements {@link Connection}; all calls
+ * come on the server thread.
+ * <p>
+ * Every login is an Ed25519 challenge-response. Discord mode (requireDiscord=true): a key the server doesn't know
+ * is never trusted on its own; the player waits on the connect screen with a one-time code, and entering it in
+ * Discord (the bot calls /sabiauth redeem) registers the key and binds the name to that Discord account. With
+ * Discord OAuth2 the client also opens Discord's authorize page itself: one click, none when authorized before.
+ */
+public final class AuthServer {
+    public static final Logger LOG = LoggerFactory.getLogger("sabiauth");
+    public static final String NEED_MOD = "На цьому сервері потрібен мод Sabi Auth 0.5 або новіший.";
+
+    /** One player's connection while it logs in. Implementations must be equal for the same connection. */
+    public interface Connection {
+        String name();                 // from the server's own login, never from the client
+        String ip();
+        boolean canWait();             // client has the Waiting channel
+        boolean canDiscordLogin();     // client can do the one-click Discord login
+        void waiting(String text);     // shown on the connect screen
+        void discordLogin(String clientId, String redirect, String state);
+        void pass();                   // login checked: let them in
+        void kick(String text);
+    }
+
+    /** Settings /sabiauth config may change, with what a valid value looks like (they come in over RCON). */
+    public static final Map<String, String> SETTINGS = Map.of(
+            "requireDiscord", "true|false",
+            "discordGuildId", "\\d{15,21}",
+            // "default": the shared "Sabi" app and its redirect
+            "discordClientId", "default|\\d{15,21}",
+            "discordRedirect", "default|http://127\\.0\\.0\\.1:\\d{4,5}/[A-Za-z0-9/_-]*",
+            // "default": empty, no address check
+            "serverAddresses", "default|[A-Za-z0-9.:\\[\\]-]{1,253}(,[A-Za-z0-9.:\\[\\]-]{1,253}){0,15}");
+
+    /** A one-time code. With a connection: a new key waiting on the connect screen. Without: an in-game link code. */
+    private record Code(String name, byte[] key, Connection conn, String ip, long deadline, String state, String host) {}
+
+    static final long HOLD_MS = 5 * 60_000L, LINK_MS = 10 * 60_000L;
+    // Anti-spam: unknown keys hold connections, so cap them (players with a known key never wait).
+    static final int MAX_HELD = 20, MAX_HELD_PER_IP = 2;
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    private final KeyStore store;
+    private final Path configDir;
+    /** Nonce per connection in the challenge: one answer each, removed on answer or disconnect. */
+    private final Map<Connection, byte[]> nonces = new ConcurrentHashMap<>();
+    /** Code -> what it confirms. Codes live in memory only: nothing is written until someone redeems one. */
+    private final Map<String, Code> codes = new ConcurrentHashMap<>();
+    // Re-read by /sabiauth config at runtime: volatile.
+    private volatile boolean requireDiscord;
+    private volatile DiscordOAuth discord;               // null: no one-click login, codes only
+    private volatile Set<String> addresses = Set.of();   // empty: any address (no relay protection)
+    /** Addresses players with known keys came in through lately: a hint for filling in serverAddresses. */
+    private final Set<String> seen = Collections.synchronizedSet(new LinkedHashSet<>());
+
+    public AuthServer(Path configDir) throws IOException {
+        this.configDir = configDir;
+        store = new KeyStore(configDir.resolve("keys.properties"));
+        reloadConfig();
+        if (requireDiscord) LOG.info("Sabi Auth: Discord mode, one-click login {}", discord != null ? "on" : "off (codes only)");
+    }
+
+    // ---------------------------------------------------------------- login
+
+    /** A connection reached the auth step: returns the nonce to send it. */
+    public byte[] begin(Connection c) {
+        byte[] nonce = SabiAuth.newNonce();
+        nonces.put(c, nonce);
+        return nonce;
+    }
+
+    public void onDisconnect(Connection c) {
+        nonces.remove(c);
+        codes.values().removeIf(code -> c.equals(code.conn()));
+    }
+
+    /** Call every tick: drops expired codes and turns away whoever waited too long. */
+    public void tick() {
+        long now = System.currentTimeMillis();
+        codes.values().removeIf(c -> {
+            if (c.deadline() > now) return false;
+            if (c.conn() != null) c.conn().kick("Час вийшов (5 хв): код не ввели в Discord.\nЗайди ще раз, щоб отримати новий код.");
+            return true;
+        });
+    }
+
+    /** The client's answer: public key, the address it typed, and the signature over both. */
+    public void onResponse(Connection c, byte[] publicKey, String typedHost, byte[] signature) {
+        byte[] nonce = nonces.remove(c);   // one answer per challenge: no replays
+        String name = c.name();
+        String host = SabiAuth.host(typedHost);
+        Set<String> addresses = this.addresses;
+        if (!addresses.isEmpty() && !addresses.contains(host)) {
+            LOG.warn("Sabi Auth: {} signed in for address '{}', not this server's {}: refused (relayed by another server?)",
+                    name, host, addresses);
+            c.kick("Вхід підписано для адреси «" + host + "», а не для цього сервера.\n"
+                    + "Підключайся напряму: " + addresses.iterator().next());
+            return;
+        }
+        SabiAuth.Result result;
+        try {
+            result = nonce == null ? SabiAuth.Result.BAD_SIGNATURE
+                    : SabiAuth.authenticate(store, name, host, nonce, publicKey, signature, requireDiscord);
+        } catch (IOException e) {
+            LOG.error("Sabi Auth: can't save key store", e);
+            c.kick("Sabi Auth: помилка сервера, напиши адміну.");
+            return;
+        }
+        LOG.info("Sabi Auth: {} -> {} via {}", name, result, host);
+        if (result == SabiAuth.Result.OK) synchronized (seen) {
+            seen.remove(host);
+            seen.add(host);
+            if (seen.size() > 5) seen.remove(seen.iterator().next());
+        }
+        switch (result) {
+            case OK, REGISTERED -> c.pass();
+            case NEEDS_LINK -> hold(c, name, host, publicKey);
+            case KEY_MISMATCH -> c.kick("Цей нік зареєстровано з іншим ключем. Перевстановив гру? Попроси адміна скинути ключ.");
+            case BAD_SIGNATURE -> c.kick("Sabi Auth: неправильний підпис.");
+            case BANNED -> c.kick("Твій ключ Sabi Auth забанено.");
+        }
+    }
+
+    /** New key: keep the connection open on the connect screen with a code to enter in Discord. */
+    private void hold(Connection c, String name, String host, byte[] key) {
+        if (store.hasKey(name) && store.discordOf(name) == null) {
+            // An old player with a new key: a code can't prove it's them (anyone could be holding this key).
+            c.kick("Цей нік уже має ключ, але ще не прив'язаний до Discord.\n"
+                    + "Зайди зі своєї старої гри (того ж ПК) і прив'яжи Discord кодом із чату.\n"
+                    + "Загубив ключ? Попроси адміна скинути його (/sabiauth reset " + name + ").");
+            return;
+        }
+        if (!c.canWait()) {
+            c.kick("Онови мод Sabi Auth: потрібна версія з підтвердженням через Discord.");
+            return;
+        }
+        // Whoever waits first keeps their place: a second login under the same name must not knock them out.
+        if (heldBy(name) != null) {
+            c.kick("З цим ніком уже хтось чекає підтвердження в Discord.\n"
+                    + "Якщо це ти, закрий старе вікно гри або зачекай кілька хвилин.");
+            return;
+        }
+        String ip = c.ip();
+        long fromIp = codes.values().stream().filter(x -> x.conn() != null && ip.equals(x.ip())).count();
+        long held = codes.values().stream().filter(x -> x.conn() != null).count();
+        if (held >= MAX_HELD || fromIp >= MAX_HELD_PER_IP) {
+            c.kick("Забагато входів чекають підтвердження. Спробуй за кілька хвилин.");
+            return;
+        }
+        DiscordOAuth discord = this.discord;
+        boolean oneClick = discord != null && c.canDiscordLogin();
+        String state = oneClick ? newState() : null;
+        String code = newCode(new Code(name, key, c, ip, System.currentTimeMillis() + HOLD_MS, state, host));
+        if (oneClick) {
+            c.waiting("Підтверди вхід у браузері (Discord)  ·  або напиши боту Sabi: /link " + code);
+            c.discordLogin(discord.clientId, discord.redirect, state);
+        } else {
+            c.waiting("Код: " + code + "  ·  напиши боту Sabi в Discord: /link " + code);
+        }
+    }
+
+    /**
+     * One-click login: the client caught Discord's redirect; swap the code off-thread, finish on
+     * {@code serverThread} (the server's main thread).
+     */
+    public void onDiscordCode(Connection c, String state, String authCode, String verifier, Executor serverThread) {
+        DiscordOAuth discord = this.discord;   // one config for the whole exchange, even if reloaded meanwhile
+        if (discord == null || !authCode.matches("[A-Za-z0-9]{1,128}") || !verifier.matches("[A-Za-z0-9._~-]{43,128}")) return;
+        Map.Entry<String, Code> held = null;
+        for (Map.Entry<String, Code> e : codes.entrySet()) {
+            Code x = e.getValue();
+            if (c.equals(x.conn()) && x.state() != null && MessageDigest.isEqual(
+                    x.state().getBytes(StandardCharsets.UTF_8), state.getBytes(StandardCharsets.UTF_8))) held = e;
+        }
+        if (held == null) return;   // timed out, already confirmed, or not ours
+        String code = held.getKey();
+        Code x = held.getValue();
+        // The client ends its PKCE verifier with a hash of the address it typed, and Discord checks the verifier
+        // against what the client sent at authorize: a login made for another server can't be passed on here.
+        if (!verifier.endsWith("." + SabiAuth.hostTag(x.host()))) {
+            codes.remove(code, x);
+            LOG.warn("Sabi Auth: Discord login for {} was made for another address than '{}': refused (relayed?)", x.name(), x.host());
+            c.kick("Вхід через Discord зроблено для іншого сервера.");
+            return;
+        }
+        discord.memberId(authCode, verifier).whenComplete((id, err) -> serverThread.execute(() -> {
+            if (codes.get(code) != x) return;   // gone meanwhile (timeout, /link, disconnect)
+            if (err != null) {
+                Throwable cause = err instanceof CompletionException && err.getCause() != null ? err.getCause() : err;
+                if (cause instanceof DiscordOAuth.NotMember) {
+                    codes.remove(code, x);
+                    LOG.info("Sabi Auth: {} authorized with Discord but isn't on the server", x.name());
+                    c.kick("Тебе немає на нашому Discord-сервері.\nЗайди туди (попроси запрошення в друзів) і підключайся ще раз.");
+                } else {
+                    LOG.warn("Sabi Auth: Discord login for {} failed: {}", x.name(), cause.toString());
+                    c.waiting("Discord не відповів. Напиши боту Sabi: /link " + code);
+                }
+                return;
+            }
+            String result;
+            try {
+                result = confirm(code, x, id);
+            } catch (IOException e) {
+                LOG.error("Sabi Auth: can't save key store", e);
+                c.kick("Sabi Auth: помилка сервера, напиши адміну.");
+                return;
+            }
+            LOG.info("Sabi Auth: Discord login by {} -> {}", id, result);
+            if (result.startsWith("ERR other-owner")) {
+                codes.remove(code, x);
+                c.kick("Цей нік прив'язаний до іншого Discord-акаунта.");
+            } else if (result.startsWith("ERR")) {
+                codes.remove(code, x);
+                c.kick("Цей нік уже має ключ, але ще не прив'язаний до Discord.\n"
+                        + "Зайди зі своєї старої гри і прив'яжи Discord кодом із чату.");
+            }
+        }));
+    }
+
+    /**
+     * A player is in the game. An old player (key, no Discord owner yet) gets a link code to show in chat: only they
+     * can see it, because only they got in with that key. Null: nothing to link.
+     */
+    public String linkCode(String name) {
+        if (!requireDiscord || store.discordOf(name) != null) return null;
+        return newCode(new Code(name, null, null, null, System.currentTimeMillis() + LINK_MS, null, null));
+    }
+
+    // ---------------------------------------------------------------- commands
+
+    public boolean reset(String name) throws IOException { return store.reset(name); }
+    public boolean ban(String name) throws IOException { return store.ban(name); }
+    public boolean unban(String name) throws IOException { return store.unban(name); }
+    public boolean unlink(String name) throws IOException { return store.unlink(name); }
+
+    /** Admin override (bot down, emergencies): let a waiting player in, registering their key, no Discord. */
+    public boolean approve(String name) throws IOException {
+        Map.Entry<String, Code> held = heldBy(name);
+        if (held == null || codes.remove(held.getKey()) == null) return false;
+        store.register(held.getValue().name(), held.getValue().key());
+        held.getValue().conn().pass();
+        return true;
+    }
+
+    public boolean deny(String name) {
+        Map.Entry<String, Code> held = heldBy(name);
+        if (held == null || codes.remove(held.getKey()) == null) return false;
+        held.getValue().conn().kick("Вхід відхилено адміном.");
+        return true;
+    }
+
+    /** "Pending: name=code; ..." on one line: RCON glues separate feedback messages together. */
+    public String pending() {
+        StringBuilder text = new StringBuilder("Pending:");
+        new TreeMap<>(codes).forEach((code, c) -> {
+            if (c.conn() != null) text.append(' ').append(c.name()).append('=').append(code).append(';');
+        });
+        return text.toString();
+    }
+
+    /**
+     * The bot's /link: "OK joined|linked &lt;name&gt;" or "ERR &lt;reason&gt; [name]".
+     * A code is spent only when it works, so the right person can still use it after someone else's wrong try;
+     * guessing is held back by the bot's attempt limit and 1-in-a-million odds.
+     */
+    public String redeem(String code, String discordId) {
+        Code c = code.matches("\\d{6}") && discordId.matches("\\d{15,21}") ? codes.get(code) : null;
+        String result;
+        try {
+            result = c == null ? "ERR bad-code" : confirm(code, c, discordId);
+        } catch (IOException e) {
+            LOG.error("Sabi Auth: can't save key store", e);
+            result = "ERR server";
+        }
+        LOG.info("Sabi Auth: redeem by discord {} -> {}", discordId, result);
+        return result;
+    }
+
+    /** Discord account {@code discordId} vouches for code {@code code}. */
+    private String confirm(String code, Code c, String discordId) throws IOException {
+        KeyStore.Link link = c.conn() != null ? store.enroll(c.name(), c.key(), discordId) : store.link(c.name(), discordId);
+        if (link == KeyStore.Link.OK && codes.remove(code, c)) {
+            if (c.conn() != null) c.conn().pass();
+            return (c.conn() != null ? "OK joined " : "OK linked ") + c.name();
+        }
+        return "ERR " + (link == KeyStore.Link.OTHER_OWNER ? "other-owner " : "old-key ") + c.name();
+    }
+
+    /** "Config: requireDiscord=…; discordClientId=…; …; serverAddresses=…; seenAddresses=…;" (empty = default). */
+    public String config() throws IOException {
+        Properties cfg = loadConfig(configDir.resolve("config.properties"));
+        return "Config: requireDiscord=" + requireDiscord
+                + "; discordClientId=" + cfg.getProperty("discordClientId", "").trim()
+                + "; discordGuildId=" + cfg.getProperty("discordGuildId", "").trim()
+                + "; discordRedirect=" + cfg.getProperty("discordRedirect", "").trim()
+                + "; oneClick=" + (discord != null ? "on" : "off")
+                + "; serverAddresses=" + String.join(",", addresses)
+                + "; seenAddresses=" + String.join(",", List.copyOf(seen)) + ";";
+    }
+
+    /** Saves and applies at once. Throws IllegalArgumentException with a message for an unknown key or bad value. */
+    public String setConfig(String key, String value, String who) throws IOException {
+        String pattern = SETTINGS.get(key);
+        value = value.strip();
+        if (pattern == null) throw new IllegalArgumentException("Unknown setting " + key);
+        if (!value.matches(pattern)) throw new IllegalArgumentException("Bad value for " + key);
+        setProperty(configDir.resolve("config.properties"), key, value.equals("default") ? "" : value);
+        reloadConfig();
+        LOG.info("Sabi Auth: config {} changed by {}", key, who);
+        return config();
+    }
+
+    // ---------------------------------------------------------------- internals
+
+    private void reloadConfig() throws IOException {
+        Properties cfg = loadConfig(configDir.resolve("config.properties"));
+        boolean require = Boolean.parseBoolean(cfg.getProperty("requireDiscord"));
+        discord = require ? DiscordOAuth.load(cfg) : null;
+        Set<String> a = new LinkedHashSet<>();
+        for (String s : cfg.getProperty("serverAddresses", "").split(",")) if (!SabiAuth.host(s).isEmpty()) a.add(SabiAuth.host(s));
+        addresses = Set.copyOf(a);
+        requireDiscord = require;
+    }
+
+    private Map.Entry<String, Code> heldBy(String name) {
+        for (Map.Entry<String, Code> e : codes.entrySet()) {
+            if (e.getValue().conn() != null && e.getValue().name().equalsIgnoreCase(name)) return e;
+        }
+        return null;
+    }
+
+    /** Six digits, unique among live codes. */
+    private String newCode(Code what) {
+        while (true) {
+            String code = String.format("%06d", RANDOM.nextInt(1_000_000));
+            if (codes.putIfAbsent(code, what) == null) return code;
+        }
+    }
+
+    /** OAuth2 state: ties Discord's redirect to this one waiting connection. */
+    private static String newState() {
+        byte[] b = new byte[24];
+        RANDOM.nextBytes(b);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(b);
+    }
+
+    /** Replaces the key's line in place (comments and order stay), or appends it. */
+    private static void setProperty(Path file, String key, String value) throws IOException {
+        loadConfig(file);   // creates it with defaults if missing
+        List<String> lines = new ArrayList<>(Files.readAllLines(file));
+        boolean found = false;
+        for (int i = 0; i < lines.size(); i++) {
+            if (lines.get(i).matches("\\s*" + key + "\\s*[=:].*")) {
+                lines.set(i, key + "=" + value);
+                found = true;
+            }
+        }
+        if (!found) lines.add(key + "=" + value);
+        SabiAuth.writeAtomically(file, String.join("\n", lines) + "\n");
+    }
+
+    /** Reads the config, creating it with defaults on first start so admins can find the switch. */
+    private static Properties loadConfig(Path file) throws IOException {
+        if (!Files.exists(file)) {
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, """
+                    # Sabi Auth
+                    # false: the first key a name logs in with is registered (trust on first use).
+                    # true:  a key the server doesn't know waits on the connect screen with a code; entering the
+                    #        code in Discord (Sabi bot: /link <code>) registers it and binds the name to that account.
+                    requireDiscord=false
+                    # With requireDiscord=true: log in with Discord in one click (OAuth2 with PKCE, no secrets).
+                    # discordGuildId: your Discord server (right click -> Copy Server ID); its members may play.
+                    # discordClientId: empty = the shared "Sabi" app. Your own app instead: its id, and add the
+                    #   redirect (default http://127.0.0.1:53134/sabiauth) in Developer Portal -> OAuth2 -> Redirects.
+                    # Set with /sabiauth config <setting> <value> (console, RCON, Sabi Panel), no restart needed.
+                    discordGuildId=
+                    discordClientId=
+                    discordRedirect=
+                    # Addresses players connect with (domain or IP, comma-separated; port not needed), e.g.
+                    # play.example.com,203.0.113.7. Logins signed for any other address are refused: another server
+                    # can't pass a player's login on to this one. Empty = not checked. /sabiauth config shows the
+                    # addresses players actually used as seenAddresses.
+                    serverAddresses=
+                    """);
+        }
+        Properties p = new Properties();
+        try (Reader r = Files.newBufferedReader(file)) {
+            p.load(r);
+        }
+        return p;
+    }
+}

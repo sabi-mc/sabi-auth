@@ -3,7 +3,9 @@ package dev.sabi.auth;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 import static dev.sabi.auth.SabiAuth.Result.*;
 
@@ -95,6 +97,73 @@ public final class SelfCheck {
         reloaded.register("Admin", pub);
         assert reloaded.check("Admin", pub, true) == OK && reloaded.discordOf("Admin") == null;
 
+        authServer(dir.resolve("srv"), me);
         System.out.println("SelfCheck OK");
+    }
+
+    /** A fake connection that records what the server did to it. */
+    static final class Fake implements AuthServer.Connection {
+        final String name;
+        final List<String> log = new ArrayList<>();
+        Fake(String name) { this.name = name; }
+        @Override public String name() { return name; }
+        @Override public String ip() { return "10.0.0.1"; }
+        @Override public boolean canWait() { return true; }
+        @Override public boolean canDiscordLogin() { return true; }
+        @Override public void waiting(String text) { log.add("wait " + text); }
+        @Override public void discordLogin(String clientId, String redirect, String state) { log.add("discord " + state); }
+        @Override public void pass() { log.add("pass"); }
+        @Override public void kick(String text) { log.add("kick " + text); }
+        String last() { return log.isEmpty() ? "" : log.get(log.size() - 1); }
+    }
+
+    static void login(AuthServer srv, Fake c, KeyPair key, String host) {
+        byte[] nonce = srv.begin(c);
+        srv.onResponse(c, key.getPublic().getEncoded(), host, SabiAuth.sign(key.getPrivate(), c.name(), SabiAuth.host(host), nonce));
+    }
+
+    static void authServer(Path dir, KeyPair key) throws Exception {
+        AuthServer srv = new AuthServer(dir);
+        Fake a = new Fake("Alice");
+        login(srv, a, key, "play.example.com:25565");
+        assert a.last().equals("pass");                                   // TOFU by default
+        Fake replay = new Fake("Alice");
+        srv.onResponse(replay, key.getPublic().getEncoded(), "x", new byte[64]);   // no challenge sent: refused
+        assert replay.last().startsWith("kick");
+
+        // config: validated, saved, applied
+        try { srv.setConfig("requireDiscord", "maybe", "test"); assert false; } catch (IllegalArgumentException expected) {}
+        try { srv.setConfig("nope", "1", "test"); assert false; } catch (IllegalArgumentException expected) {}
+        assert srv.setConfig("serverAddresses", "Play.Example.com", "test").contains("serverAddresses=play.example.com;");
+
+        // relay: signed for another address
+        Fake relayed = new Fake("Alice");
+        login(srv, relayed, key, "evil.example");
+        assert relayed.last().startsWith("kick") && relayed.last().contains("evil.example");
+        Fake direct = new Fake("Alice");
+        login(srv, direct, key, "play.example.com");
+        assert direct.last().equals("pass");
+
+        // Discord mode: a new key waits with a code; the bot's redeem lets it in
+        srv.setConfig("requireDiscord", "true", "test");
+        KeyPair bobKey = SabiAuth.loadOrCreateKey(dir.resolve("bob.key"));
+        Fake bob = new Fake("Bob");
+        login(srv, bob, bobKey, "play.example.com");
+        assert bob.last().startsWith("wait Код: ");
+        String code = srv.pending().replaceAll(".*Bob=(\\d{6});.*", "$1");
+        assert code.matches("\\d{6}") : srv.pending();
+        assert srv.redeem("000000".equals(code) ? "000001" : "000000", "123456789012345678").equals("ERR bad-code");
+        assert srv.redeem(code, "123456789012345678").equals("OK joined Bob") && bob.last().equals("pass");
+        assert srv.pending().equals("Pending:");
+
+        // one-click: a Discord login made for another server is refused before any request to Discord
+        srv.setConfig("discordGuildId", "123456789012345678", "test");
+        KeyPair carolKey = SabiAuth.loadOrCreateKey(dir.resolve("carol.key"));
+        Fake carol = new Fake("Carol");
+        login(srv, carol, carolKey, "play.example.com");
+        String state = carol.last().substring("discord ".length());
+        srv.onDiscordCode(carol, state, "abc", "x".repeat(32) + "." + SabiAuth.hostTag("evil.example"), Runnable::run);
+        assert carol.last().startsWith("kick") : carol.log;
+        assert srv.pending().equals("Pending:");
     }
 }

@@ -1,0 +1,38 @@
+plugins {
+	id 'net.neoforged.moddev' version "${moddev_version}"
+}
+
+version = "${project.mod_version}+neoforge.${project.neoforge_minecraft_version}"
+group = project.maven_group
+base { archivesName = 'sabi-auth' }
+
+sourceSets.main.java.srcDir '../common/src/main/java'
+sourceSets.main.resources.srcDir '../common/src/main/resources'
+
+neoForge {
+	version = project.neoforge_version
+	runs {
+		// Same ports as the Fabric dev pair: run one loader's server at a time.
+		server { server(); gameDirectory = file('run'); programArgument '--nogui' }
+		client {
+			client()
+			gameDirectory = file('run-client')
+			programArguments.addAll '--quickPlayMultiplayer', 'localhost:25565', '--username', 'SabiDev'
+		}
+	}
+	mods { sabiauth { sourceSet sourceSets.main } }
+}
+
+processResources {
+	inputs.property 'version', project.version
+	filesMatching('META-INF/neoforge.mods.toml') { expand 'version': project.version }
+}
+
+java {
+	toolchain.languageVersion = JavaLanguageVersion.of(21)
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = 21
+	it.options.encoding = 'UTF-8'
+}

@@ -1,0 +1,9 @@
+{
+	"required": true,
+	"package": "dev.sabi.auth.neoforge.mixin",
+	"compatibilityLevel": "JAVA_21",
+	"mixins": ["ConfigurationDisconnectMixin", "RefuseDuplicateLoginMixin"],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

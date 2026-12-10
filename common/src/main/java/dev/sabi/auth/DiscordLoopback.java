@@ -61,7 +61,8 @@ public final class DiscordLoopback {
         }
         ServerSocket socket;
         try {
-            socket = new ServerSocket(redirect.getPort(), 4, InetAddress.getLoopbackAddress());
+            // Exactly 127.0.0.1, as in the redirect: getLoopbackAddress() is ::1 when IPv6 is preferred (NeoForge does).
+            socket = new ServerSocket(redirect.getPort(), 4, InetAddress.getByAddress(new byte[] {127, 0, 0, 1}));
         } catch (IOException e) {   // port taken: the code on the connect screen still works
             AuthServer.LOG.warn("Sabi Auth: can't listen on 127.0.0.1:{} for Discord: {}", redirect.getPort(), e.toString());
             return;

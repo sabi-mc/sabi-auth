@@ -37,3 +37,18 @@ tasks.withType(JavaCompile).configureEach {
 	it.options.release = 21
 	it.options.encoding = 'UTF-8'
 }
+
+// common/'s SelfCheck runs on every build (-ea): login, codes, relay checks, all without Minecraft.
+sourceSets {
+	selfcheck {
+		java.srcDir '../common/src/test/java'
+		compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
+		runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.main.output
+	}
+}
+tasks.register('selfCheck', JavaExec) {
+	classpath = sourceSets.selfcheck.runtimeClasspath
+	mainClass = 'dev.sabi.auth.SelfCheck'
+	jvmArgs '-ea'
+}
+check.dependsOn selfCheck

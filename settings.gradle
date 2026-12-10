@@ -1,12 +1,11 @@
 pluginManagement {
 	repositories {
-		maven { url = 'https://maven.fabricmc.net/' }
 		gradlePluginPortal()
 	}
 }
 
 rootProject.name = 'sabi-auth'
 // common/ is plain Java with no Minecraft classes: loader projects compile it as an extra source dir.
-include 'fabric'
+// Fabric (several Minecraft versions, Stonecutter) is its own build in fabric/.
 include 'neoforge'
 include 'forge'

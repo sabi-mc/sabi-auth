@@ -6,7 +6,7 @@
 
 <p align="center">
   Вхід без паролів для offline-серверів Minecraft.<br>
-  Частина <a href="https://github.com/sabi-mc/sabi">Sabi</a> · Fabric 1.21.11 · NeoForge 1.21.1 · Forge 1.20.1
+  Частина <a href="https://github.com/sabi-mc/sabi">Sabi</a> · Fabric 1.20.1 · 1.21.1 · 1.21.11 · 26.2 · NeoForge 1.21.1 · Forge 1.20.1
 </p>
 
 ---
@@ -22,8 +22,8 @@
 
 ## Встановлення
 
-1. Fabric Loader для 1.21.11 + [Fabric API](https://modrinth.com/mod/fabric-api) **або** NeoForge для 1.21.1, **або** Forge для 1.20.1.
-2. jar під свій лоадер (`+fabric`, `+neoforge` чи `+forge` у назві) з [Releases](https://github.com/sabi-mc/sabi-auth/releases) у `mods/` — на сервері й у кожного гравця.
+1. Fabric Loader 0.18+ і [Fabric API](https://modrinth.com/mod/fabric-api) (Minecraft 1.20.1, 1.21.1, 1.21.11 або 26.2) **або** NeoForge для 1.21.1, **або** Forge для 1.20.1.
+2. jar під свій лоадер і версію (`+fabric.1.21.11`, `+neoforge.1.21.1`, `+forge.1.20.1`…) з [Releases](https://github.com/sabi-mc/sabi-auth/releases) у `mods/` — на сервері й у кожного гравця.
 3. На сервері: `online-mode=false`, а в `config/sabiauth/config.properties` — `requireDiscord=true` (за замовчуванням `false`: перший ключ ніка запам'ятовується сам).
 4. Вхід одним кліком через Discord: вписати ID свого Discord-сервера (правий клік по серверу → «Копіювати ID сервера») — `/sabiauth config discordGuildId <ID>` або вкладка «Налаштування» [Sabi Panel](https://github.com/sabi-mc/sabi/tree/main/panel). Більше нічого: мод користується спільним застосунком «Sabi» через PKCE, без секретів і без жодного нашого сервісу — сервер говорить із Discord напряму. Хочеш, щоб гравці бачили назву твого застосунку: створи свій у [Developer Portal](https://discord.com/developers/applications), додай Redirect `http://127.0.0.1:53134/sabiauth` і впиши `discordClientId`.
 5. Адреси сервера: `/sabiauth config serverAddresses play.example.com,203.0.113.7` (як їх вводять гравці, порт не потрібен). Вхід підписується разом з адресою, яку ввів гравець, тож чужий сервер не зможе переслати вхід гравця на ваш. Через які адреси реально заходили, показує `/sabiauth config` (`seenAddresses`).
@@ -43,12 +43,20 @@
 
 ## Збірка
 
-JDK 21 (і JDK 17 для Forge 1.20.1). `.\gradlew.bat build` → `<лоадер>/build/libs/`. Dev: `.\gradlew.bat :fabric:runServer`, `:fabric:runClient` (або `:neoforge:…`, `:forge:…`; сервери на одному порту, запускай по одному).
+NeoForge і Forge: JDK 21 (і JDK 17 для Forge), з кореня `.\gradlew.bat build` → `neoforge/build/libs/`, `forge/build/libs/`.
+Dev: `:neoforge:runServer`, `:neoforge:runClient`, `:forge:…`.
+
+Fabric — окрема збірка в `fabric/` на [Stonecutter](https://stonecutter.kikugie.dev/): один код на всі версії, відмінності —
+коментарями `//? if`. Gradle там іде на **JDK 25** (Loom для 26.x), Minecraft — на 17/21/25 сам.
+`cd fabric; .\gradlew.bat build` → `versions/<версія>/build/libs/`. Dev: `:1.20.1:runServer`, `:1.20.1:runClient`.
+Код у `src/` — у стані активної версії (1.21.11); щоб редагувати іншу, задача «Set active project to …», перед комітом — «Reset active project».
+Сервери слухають один порт: запускай по одному.
 
 ```
 common/    чиста Java без Minecraft: Ed25519, сховище ключів, уся логіка входу (AuthServer), Discord OAuth2 + PKCE; SelfCheck у `gradlew check`
-fabric/    тонкий шар під Fabric 1.21.11: пакети етапу конфігурації, команди, Mixin проти кіку дублем
-neoforge/  те саме під NeoForge 1.21.1 (протокол однаковий)
+fabric/    Fabric 1.20.1–26.2 (Stonecutter): ConfigPhase — етап конфігурації (1.20.5+), LoginPhase — етап логіна (1.20.1),
+           команди, Mixin проти кіку дублем
+neoforge/  NeoForge 1.21.1 (протокол той самий, що у Fabric 1.20.5+)
 forge/     Forge 1.20.1: етапу конфігурації нема, тож вхід перевіряється на етапі логіна (PlayerNegotiationEvent)
 mc-common/ команди /sabiauth, спільні для NeoForge і Forge
 ```

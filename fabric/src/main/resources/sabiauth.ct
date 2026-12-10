@@ -1,7 +1,13 @@
-accessWidener v2 named
+classTweaker v2 named
 # Show "confirm in Discord" on the vanilla connect screen while the key waits for approval.
 accessible method net/minecraft/client/gui/screens/ConnectScreen updateStatus (Lnet/minecraft/network/chat/Component;)V
+#? if >=1.20.5 {
 # Count waiting connections per IP (anti-spam).
 accessible field net/minecraft/server/network/ServerCommonPacketListenerImpl connection Lnet/minecraft/network/Connection;
 # The address the player typed, signed into the login so other servers can't relay it.
 accessible field net/minecraft/client/multiplayer/ClientCommonPacketListenerImpl serverData Lnet/minecraft/client/multiplayer/ServerData;
+#?} else {
+#accessible field net/minecraft/server/network/ServerLoginPacketListenerImpl connection Lnet/minecraft/network/Connection;
+#accessible field net/minecraft/server/network/ServerLoginPacketListenerImpl gameProfile Lcom/mojang/authlib/GameProfile;
+#accessible field net/minecraft/client/multiplayer/ClientHandshakePacketListenerImpl serverData Lnet/minecraft/client/multiplayer/ServerData;
+#?}

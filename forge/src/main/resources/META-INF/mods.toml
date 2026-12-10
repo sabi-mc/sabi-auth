@@ -1,0 +1,26 @@
+modLoader = "javafml"
+loaderVersion = "[47,)"
+license = "MPL-2.0"
+issueTrackerURL = "https://github.com/sabi-mc/sabi-auth/issues"
+
+[[mods]]
+modId = "sabiauth"
+version = "${version}"
+displayName = "Sabi Auth"
+authors = "4bit33"
+logoFile = "assets/sabiauth/icon.png"
+description = "Passwordless key-based login for offline-mode servers (Ed25519 challenge-response). Needed on both client and server."
+
+[[dependencies.sabiauth]]
+modId = "forge"
+mandatory = true
+versionRange = "[47,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.sabiauth]]
+modId = "minecraft"
+mandatory = true
+versionRange = "[1.20.1,1.20.2)"
+ordering = "NONE"
+side = "BOTH"

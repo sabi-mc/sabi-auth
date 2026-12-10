@@ -1,0 +1,52 @@
+plugins {
+	id 'net.neoforged.moddev.legacyforge' version "${moddev_version}"
+}
+
+version = "${project.mod_version}+forge.${project.forge_minecraft_version}"
+group = project.maven_group
+base { archivesName = 'sabi-auth' }
+
+sourceSets.main.java.srcDir '../common/src/main/java'
+sourceSets.main.java.srcDir '../mc-common/src/main/java'
+sourceSets.main.resources.srcDir '../common/src/main/resources'
+
+legacyForge {
+	version = project.forge_version
+	runs {
+		// Same ports as the other dev pairs: run one loader's server at a time.
+		server { server(); gameDirectory = file('run'); programArgument '--nogui' }
+		client {
+			client()
+			gameDirectory = file('run-client')
+			programArguments.addAll '--username', 'SabiDev'
+		}
+	}
+	mods { sabiauth { sourceSet sourceSets.main } }
+}
+
+// Forge 1.20.1 runs on SRG names: mixins need a refmap.
+mixin {
+	add sourceSets.main, 'sabiauth.refmap.json'
+	config 'sabiauth.mixins.json'
+}
+
+// The mixin block above only covers dev runs: a released jar names its mixin config in the manifest.
+jar { manifest.attributes 'MixinConfigs': 'sabiauth.mixins.json' }
+
+dependencies {
+	annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+}
+
+processResources {
+	inputs.property 'version', project.version
+	filesMatching('META-INF/mods.toml') { expand 'version': project.version }
+}
+
+java {
+	toolchain.languageVersion = JavaLanguageVersion.of(17)
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = 17
+	it.options.encoding = 'UTF-8'
+}

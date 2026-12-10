@@ -7,6 +7,7 @@ group = project.maven_group
 base { archivesName = 'sabi-auth' }
 
 sourceSets.main.java.srcDir '../common/src/main/java'
+sourceSets.main.java.srcDir '../mc-common/src/main/java'
 sourceSets.main.resources.srcDir '../common/src/main/resources'
 
 neoForge {

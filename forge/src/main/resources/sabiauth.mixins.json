@@ -1,0 +1,12 @@
+{
+	"required": true,
+	"minVersion": "0.8",
+	"package": "dev.sabi.auth.forge.mixin",
+	"compatibilityLevel": "JAVA_17",
+	"refmap": "sabiauth.refmap.json",
+	"mixins": ["HoldLoginMixin"],
+	"client": ["HandshakeListenerAccessor"],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

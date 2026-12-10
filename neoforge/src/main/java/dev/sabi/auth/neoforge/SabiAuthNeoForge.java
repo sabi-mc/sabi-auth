@@ -146,7 +146,7 @@ public final class SabiAuthNeoForge {
     private static void registerTasks(RegisterConfigurationTasksEvent event) {
         var h = (ServerConfigurationPacketListenerImpl) event.getListener();
         if (!h.hasChannel(Challenge.TYPE)) {
-            h.disconnect(Component.literal(AuthServer.NEED_MOD));
+            h.disconnect(Component.literal(AuthServer.needMod()));
             return;
         }
         event.register(new AuthTask(auth.begin(new Conn(h))));

@@ -123,7 +123,7 @@ public final class DiscordLoopback {
                 }
                 Map<String, String> q = query(target.getRawQuery());
                 if (!login.state().equals(q.get("state"))) {
-                    reply(s.getOutputStream(), "400 Bad Request", null, "Це посилання не від цього входу.");
+                    reply(s.getOutputStream(), "400 Bad Request", null, "This link is not from this login.<br>Це посилання не від цього входу.");
                     continue;
                 }
                 String code = q.get("code");
@@ -133,9 +133,10 @@ public final class DiscordLoopback {
                         reply(s.getOutputStream(), "302 Found", authorize(login, challenge, "consent").toString(), "");
                         continue;
                     }
-                    reply(s.getOutputStream(), "200 OK", null, "Скасовано. Можна ввести код з екрана гри боту сервера або попросити адміна.");
+                    reply(s.getOutputStream(), "200 OK", null, "Cancelled. Give the code from the game screen to the server's bot or ask an admin.<br>"
+                            + "Скасовано. Можна ввести код з екрана гри боту сервера або попросити адміна.");
                 } else {
-                    reply(s.getOutputStream(), "200 OK", null, "Готово! Повертайся в гру.");
+                    reply(s.getOutputStream(), "200 OK", null, "Done! Go back to the game.<br>Готово! Повертайся в гру.");
                     sink.send(login.state(), code, verifier);
                 }
                 close(socket);

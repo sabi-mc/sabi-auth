@@ -140,6 +140,12 @@ public final class SelfCheck {
         Fake relayed = new Fake("Alice");
         login(srv, relayed, key, "evil.example");
         assert relayed.last().startsWith("kick") && relayed.last().contains("evil.example");
+        assert relayed.last().contains("not for this server");                       // English by default
+        assert srv.setConfig("language", "uk", "test").contains("language=uk;");
+        Fake relayedUk = new Fake("Alice");
+        login(srv, relayedUk, key, "evil.example");
+        assert relayedUk.last().contains("а не для цього сервера") : relayedUk.log;
+        srv.setConfig("language", "en", "test");
         Fake direct = new Fake("Alice");
         login(srv, direct, key, "play.example.com");
         assert direct.last().equals("pass");
@@ -149,7 +155,7 @@ public final class SelfCheck {
         KeyPair bobKey = SabiAuth.loadOrCreateKey(dir.resolve("bob.key"));
         Fake bob = new Fake("Bob");
         login(srv, bob, bobKey, "play.example.com");
-        assert bob.last().startsWith("wait Код: ");
+        assert bob.last().startsWith("wait Code: ");
         String code = srv.pending().replaceAll(".*Bob=(\\d{6});.*", "$1");
         assert code.matches("\\d{6}") : srv.pending();
         assert srv.redeem("000000".equals(code) ? "000001" : "000000", "123456789012345678").equals("ERR bad-code");

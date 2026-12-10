@@ -34,7 +34,10 @@ import org.slf4j.LoggerFactory;
  */
 public final class AuthServer {
     public static final Logger LOG = LoggerFactory.getLogger("sabiauth");
-    public static final String NEED_MOD = "На цьому сервері потрібен мод Sabi Auth 0.5 або новіший.";
+    public static String needMod() {
+        return Lang.t("This server needs the Sabi Auth mod, version 0.5 or newer.",
+                "На цьому сервері потрібен мод Sabi Auth 0.5 або новіший.");
+    }
 
     /** One player's connection while it logs in. Implementations must be equal for the same connection. */
     public interface Connection {
@@ -51,6 +54,7 @@ public final class AuthServer {
     /** Settings /sabiauth config may change, with what a valid value looks like (they come in over RCON). */
     public static final Map<String, String> SETTINGS = Map.of(
             "requireDiscord", "true|false",
+            "language", "en|uk",
             "discordGuildId", "\\d{15,21}",
             // "default": the shared "Sabi" app and its redirect
             "discordClientId", "default|\\d{15,21}",
@@ -105,7 +109,8 @@ public final class AuthServer {
         long now = System.currentTimeMillis();
         codes.values().removeIf(c -> {
             if (c.deadline() > now) return false;
-            if (c.conn() != null) c.conn().kick("Час вийшов (5 хв): код не ввели в Discord.\nЗайди ще раз, щоб отримати новий код.");
+            if (c.conn() != null) c.conn().kick(Lang.t("Time's up (5 min): the code wasn't entered in Discord.\nJoin again to get a new code.",
+                    "Час вийшов (5 хв): код не ввели в Discord.\nЗайди ще раз, щоб отримати новий код."));
             return true;
         });
     }
@@ -119,8 +124,9 @@ public final class AuthServer {
         if (!addresses.isEmpty() && !addresses.contains(host)) {
             LOG.warn("Sabi Auth: {} signed in for address '{}', not this server's {}: refused (relayed by another server?)",
                     name, host, addresses);
-            c.kick("Вхід підписано для адреси «" + host + "», а не для цього сервера.\n"
-                    + "Підключайся напряму: " + addresses.iterator().next());
+            String direct = addresses.iterator().next();
+            c.kick(Lang.t("This login was signed for \"" + host + "\", not for this server.\nConnect directly: " + direct,
+                    "Вхід підписано для адреси «" + host + "», а не для цього сервера.\nПідключайся напряму: " + direct));
             return;
         }
         SabiAuth.Result result;
@@ -129,7 +135,7 @@ public final class AuthServer {
                     : SabiAuth.authenticate(store, name, host, nonce, publicKey, signature, requireDiscord);
         } catch (IOException e) {
             LOG.error("Sabi Auth: can't save key store", e);
-            c.kick("Sabi Auth: помилка сервера, напиши адміну.");
+            c.kick(serverError());
             return;
         }
         LOG.info("Sabi Auth: {} -> {} via {}", name, result, host);
@@ -141,9 +147,10 @@ public final class AuthServer {
         switch (result) {
             case OK, REGISTERED -> c.pass();
             case NEEDS_LINK -> hold(c, name, host, publicKey);
-            case KEY_MISMATCH -> c.kick("Цей нік зареєстровано з іншим ключем. Перевстановив гру? Попроси адміна скинути ключ.");
-            case BAD_SIGNATURE -> c.kick("Sabi Auth: неправильний підпис.");
-            case BANNED -> c.kick("Твій ключ Sabi Auth забанено.");
+            case KEY_MISMATCH -> c.kick(Lang.t("This name is registered with another key. Reinstalled the game? Ask an admin to reset your key.",
+                    "Цей нік зареєстровано з іншим ключем. Перевстановив гру? Попроси адміна скинути ключ."));
+            case BAD_SIGNATURE -> c.kick(Lang.t("Sabi Auth: bad signature.", "Sabi Auth: неправильний підпис."));
+            case BANNED -> c.kick(banned());
         }
     }
 
@@ -151,26 +158,33 @@ public final class AuthServer {
     private void hold(Connection c, String name, String host, byte[] key) {
         if (store.hasKey(name) && store.discordOf(name) == null) {
             // An old player with a new key: a code can't prove it's them (anyone could be holding this key).
-            c.kick("Цей нік уже має ключ, але ще не прив'язаний до Discord.\n"
+            c.kick(Lang.t("This name already has a key but isn't linked to Discord yet.\n"
+                    + "Join from your old game (same PC) and link Discord with the code from the chat.\n"
+                    + "Lost the key? Ask an admin to reset it (/sabiauth reset " + name + ").",
+                    "Цей нік уже має ключ, але ще не прив'язаний до Discord.\n"
                     + "Зайди зі своєї старої гри (того ж ПК) і прив'яжи Discord кодом із чату.\n"
-                    + "Загубив ключ? Попроси адміна скинути його (/sabiauth reset " + name + ").");
+                    + "Загубив ключ? Попроси адміна скинути його (/sabiauth reset " + name + ")."));
             return;
         }
         if (!c.canWait()) {
-            c.kick("Онови мод Sabi Auth: потрібна версія з підтвердженням через Discord.");
+            c.kick(Lang.t("Update Sabi Auth: this server needs the version with Discord confirmation.",
+                    "Онови мод Sabi Auth: потрібна версія з підтвердженням через Discord."));
             return;
         }
         // Whoever waits first keeps their place: a second login under the same name must not knock them out.
         if (heldBy(name) != null) {
-            c.kick("З цим ніком уже хтось чекає підтвердження в Discord.\n"
-                    + "Якщо це ти, закрий старе вікно гри або зачекай кілька хвилин.");
+            c.kick(Lang.t("Someone with this name is already waiting for Discord confirmation.\n"
+                    + "If that's you, close the old game window or wait a few minutes.",
+                    "З цим ніком уже хтось чекає підтвердження в Discord.\n"
+                    + "Якщо це ти, закрий старе вікно гри або зачекай кілька хвилин."));
             return;
         }
         String ip = c.ip();
         long fromIp = codes.values().stream().filter(x -> x.conn() != null && ip.equals(x.ip())).count();
         long held = codes.values().stream().filter(x -> x.conn() != null).count();
         if (held >= MAX_HELD || fromIp >= MAX_HELD_PER_IP) {
-            c.kick("Забагато входів чекають підтвердження. Спробуй за кілька хвилин.");
+            c.kick(Lang.t("Too many logins are waiting for confirmation. Try again in a few minutes.",
+                    "Забагато входів чекають підтвердження. Спробуй за кілька хвилин."));
             return;
         }
         DiscordOAuth discord = this.discord;
@@ -178,10 +192,12 @@ public final class AuthServer {
         String state = oneClick ? newState() : null;
         String code = newCode(new Code(name, key, c, ip, System.currentTimeMillis() + HOLD_MS, state, host));
         if (oneClick) {
-            c.waiting("Підтверди вхід у браузері (Discord)  ·  або напиши боту Sabi: /link " + code);
+            c.waiting(Lang.t("Confirm the login in your browser (Discord)  ·  or message the Sabi bot: /link " + code,
+                    "Підтверди вхід у браузері (Discord)  ·  або напиши боту Sabi: /link " + code));
             c.discordLogin(discord.clientId, discord.redirect, state);
         } else {
-            c.waiting("Код: " + code + "  ·  напиши боту Sabi в Discord: /link " + code);
+            c.waiting(Lang.t("Code: " + code + "  ·  message the Sabi bot in Discord: /link " + code,
+                    "Код: " + code + "  ·  напиши боту Sabi в Discord: /link " + code));
         }
     }
 
@@ -206,7 +222,7 @@ public final class AuthServer {
         if (!verifier.endsWith("." + SabiAuth.hostTag(x.host()))) {
             codes.remove(code, x);
             LOG.warn("Sabi Auth: Discord login for {} was made for another address than '{}': refused (relayed?)", x.name(), x.host());
-            c.kick("Вхід через Discord зроблено для іншого сервера.");
+            c.kick(Lang.t("This Discord login was made for another server.", "Вхід через Discord зроблено для іншого сервера."));
             return;
         }
         discord.memberId(authCode, verifier).whenComplete((id, err) -> serverThread.execute(() -> {
@@ -216,10 +232,12 @@ public final class AuthServer {
                 if (cause instanceof DiscordOAuth.NotMember) {
                     codes.remove(code, x);
                     LOG.info("Sabi Auth: {} authorized with Discord but isn't on the server", x.name());
-                    c.kick("Тебе немає на нашому Discord-сервері.\nЗайди туди (попроси запрошення в друзів) і підключайся ще раз.");
+                    c.kick(Lang.t("You're not on our Discord server.\nJoin it (ask your friends for an invite) and connect again.",
+                            "Тебе немає на нашому Discord-сервері.\nЗайди туди (попроси запрошення в друзів) і підключайся ще раз."));
                 } else {
                     LOG.warn("Sabi Auth: Discord login for {} failed: {}", x.name(), cause.toString());
-                    c.waiting("Discord не відповів. Напиши боту Sabi: /link " + code);
+                    c.waiting(Lang.t("Discord didn't answer. Message the Sabi bot: /link " + code,
+                            "Discord не відповів. Напиши боту Sabi: /link " + code));
                 }
                 return;
             }
@@ -228,17 +246,19 @@ public final class AuthServer {
                 result = confirm(code, x, id);
             } catch (IOException e) {
                 LOG.error("Sabi Auth: can't save key store", e);
-                c.kick("Sabi Auth: помилка сервера, напиши адміну.");
+                c.kick(serverError());
                 return;
             }
             LOG.info("Sabi Auth: Discord login by {} -> {}", id, result);
             if (result.startsWith("ERR other-owner")) {
                 codes.remove(code, x);
-                c.kick("Цей нік прив'язаний до іншого Discord-акаунта.");
+                c.kick(Lang.t("This name is linked to another Discord account.", "Цей нік прив'язаний до іншого Discord-акаунта."));
             } else if (result.startsWith("ERR")) {
                 codes.remove(code, x);
-                c.kick("Цей нік уже має ключ, але ще не прив'язаний до Discord.\n"
-                        + "Зайди зі своєї старої гри і прив'яжи Discord кодом із чату.");
+                c.kick(Lang.t("This name already has a key but isn't linked to Discord yet.\n"
+                        + "Join from your old game and link Discord with the code from the chat.",
+                        "Цей нік уже має ключ, але ще не прив'язаний до Discord.\n"
+                        + "Зайди зі своєї старої гри і прив'яжи Discord кодом із чату."));
             }
         }));
     }
@@ -271,7 +291,7 @@ public final class AuthServer {
     public boolean deny(String name) {
         Map.Entry<String, Code> held = heldBy(name);
         if (held == null || codes.remove(held.getKey()) == null) return false;
-        held.getValue().conn().kick("Вхід відхилено адміном.");
+        held.getValue().conn().kick(Lang.t("An admin turned the login away.", "Вхід відхилено адміном."));
         return true;
     }
 
@@ -316,6 +336,7 @@ public final class AuthServer {
     public String config() throws IOException {
         Properties cfg = loadConfig(configDir.resolve("config.properties"));
         return "Config: requireDiscord=" + requireDiscord
+                + "; language=" + Lang.t("en", "uk")
                 + "; discordClientId=" + cfg.getProperty("discordClientId", "").trim()
                 + "; discordGuildId=" + cfg.getProperty("discordGuildId", "").trim()
                 + "; discordRedirect=" + cfg.getProperty("discordRedirect", "").trim()
@@ -338,9 +359,29 @@ public final class AuthServer {
 
     // ---------------------------------------------------------------- internals
 
+    /** Also the kick for a player banned while online. */
+    public static String banned() { return Lang.t("Your Sabi Auth key is banned.", "Твій ключ Sabi Auth забанено."); }
+
+    private static String serverError() { return Lang.t("Sabi Auth: server error, tell an admin.", "Sabi Auth: помилка сервера, напиши адміну."); }
+
+    /** Chat line for an old player who still has to link Discord: before, the bot command, after. */
+    public static String[] linkMessage(String code) {
+        return new String[] {
+                Lang.t("Link your name to Discord: message the bot ", "Прив'яжи нік до Discord: напиши боту "),
+                "/link " + code,
+                Lang.t(" (the code is valid for 10 min)", " (код діє 10 хв)")};
+    }
+
+    /** Vanilla would kick the player in the game; the newcomer with the same name is refused instead. */
+    public static String nameInGame() {
+        return Lang.t("This name is already in the game.\nIf it's you and the game just crashed, wait 30 seconds and join again.",
+                "Цей нік уже в грі.\nЯкщо це ти й гра щойно вилетіла, зачекай 30 секунд і зайди знову.");
+    }
+
     private void reloadConfig() throws IOException {
         Properties cfg = loadConfig(configDir.resolve("config.properties"));
         boolean require = Boolean.parseBoolean(cfg.getProperty("requireDiscord"));
+        Lang.set(cfg.getProperty("language", "en").trim());
         discord = require ? DiscordOAuth.load(cfg) : null;
         Set<String> a = new LinkedHashSet<>();
         for (String s : cfg.getProperty("serverAddresses", "").split(",")) if (!SabiAuth.host(s).isEmpty()) a.add(SabiAuth.host(s));
@@ -395,6 +436,8 @@ public final class AuthServer {
                     # true:  a key the server doesn't know waits on the connect screen with a code; entering the
                     #        code in Discord (Sabi bot: /link <code>) registers it and binds the name to that account.
                     requireDiscord=false
+                    # Language of what players see (kick reasons, the connect screen, chat): en or uk.
+                    language=en
                     # With requireDiscord=true: log in with Discord in one click (OAuth2 with PKCE, no secrets).
                     # discordGuildId: your Discord server (right click -> Copy Server ID); its members may play.
                     # discordClientId: empty = the shared "Sabi" app. Your own app instead: its id, and add the

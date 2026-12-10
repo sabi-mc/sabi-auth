@@ -59,9 +59,10 @@ public final class SabiAuthFabric implements ModInitializer {
     }
 
     static Component linkMessage(String code) {
-        return Component.literal("Прив'яжи нік до Discord: напиши боту ")
-                .append(Component.literal("/link " + code).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
-                .append(Component.literal(" (код діє 10 хв)"));
+        String[] text = AuthServer.linkMessage(code);
+        return Component.literal(text[0])
+                .append(Component.literal(text[1]).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
+                .append(Component.literal(text[2]));
     }
 
     // ---------------------------------------------------------------- commands
@@ -130,7 +131,7 @@ public final class SabiAuthFabric implements ModInitializer {
                     }
                     AuthServer.LOG.info("Sabi Auth: {} {} by {}", action, name, source.getTextName());
                     ServerPlayer online = source.getServer().getPlayerList().getPlayerByName(name);
-                    if (kick && online != null) online.connection.disconnect(Component.literal("Твій ключ Sabi Auth забанено."));
+                    if (kick && online != null) online.connection.disconnect(Component.literal(AuthServer.banned()));
                     source.sendSuccess(() -> Component.literal(done.formatted(name)), true);
                     return 1;
                 }));

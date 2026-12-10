@@ -24,7 +24,7 @@
 
 1. Fabric Loader 0.18+ і [Fabric API](https://modrinth.com/mod/fabric-api) (Minecraft 1.20.1, 1.21.1, 1.21.11 або 26.2) **або** NeoForge для 1.21.1, **або** Forge для 1.20.1.
 2. jar під свій лоадер і версію (`+fabric.1.21.11`, `+neoforge.1.21.1`, `+forge.1.20.1`…) з [Releases](https://github.com/sabi-mc/sabi-auth/releases) у `mods/` — на сервері й у кожного гравця.
-3. На сервері: `online-mode=false`, а в `config/sabiauth/config.properties` — `requireDiscord=true` (за замовчуванням `false`: перший ключ ніка запам'ятовується сам).
+3. На сервері: `online-mode=false`, а в `config/sabiauth/config.properties` — `requireDiscord=true` (за замовчуванням `false`: перший ключ ніка запам'ятовується сам). Мова того, що бачать гравці: `language=uk` або `en` (за замовчуванням `en`).
 4. Вхід одним кліком через Discord: вписати ID свого Discord-сервера (правий клік по серверу → «Копіювати ID сервера») — `/sabiauth config discordGuildId <ID>` або вкладка «Налаштування» [Sabi Panel](https://github.com/sabi-mc/sabi/tree/main/panel). Більше нічого: мод користується спільним застосунком «Sabi» через PKCE, без секретів і без жодного нашого сервісу — сервер говорить із Discord напряму. Хочеш, щоб гравці бачили назву твого застосунку: створи свій у [Developer Portal](https://discord.com/developers/applications), додай Redirect `http://127.0.0.1:53134/sabiauth` і впиши `discordClientId`.
 5. Адреси сервера: `/sabiauth config serverAddresses play.example.com,203.0.113.7` (як їх вводять гравці, порт не потрібен). Вхід підписується разом з адресою, яку ввів гравець, тож чужий сервер не зможе переслати вхід гравця на ваш. Через які адреси реально заходили, показує `/sabiauth config` (`seenAddresses`).
 
@@ -39,7 +39,7 @@
 | `/sabiauth approve <нік>` / `deny` | пустити / відхилити того, хто чекає, без Discord (якщо бот лежить) |
 | `/sabiauth redeem <код> <discordId>` | для бота: підтвердити код |
 | `/sabiauth config` | поточні налаштування одним рядком |
-| `/sabiauth config <ключ> <значення>` | змінити й застосувати одразу: `requireDiscord`, `discordGuildId`, `discordClientId`, `discordRedirect`, `serverAddresses` (`default` — значення за замовчуванням) |
+| `/sabiauth config <ключ> <значення>` | змінити й застосувати одразу: `requireDiscord`, `language` (`en`/`uk`), `discordGuildId`, `discordClientId`, `discordRedirect`, `serverAddresses` (`default` — значення за замовчуванням) |
 
 ## Збірка
 

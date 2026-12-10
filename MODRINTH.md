@@ -21,7 +21,6 @@
 ## Перед публікацією
 
 - **Зробити `sabi-mc/sabi-auth` публічним.** Зараз він приватний, тож посилання на код і на PRIVACY.md не відкриються. Крім того, MPL-2.0 вимагає дати код тим, хто отримує jar.
-- **Повідомлення в грі зараз лише українською.** Їх надсилає сервер, тож для Modrinth потрібна мова на вибір адміна (`language=en|uk` у конфігу). Інакше в описі треба чесно написати, що мова лише українська.
 - **`/link` і Sabi Bot.** Бот живе в приватному репо `sabi-mc/sabi`, тож інші адміни його не мають. Вхід одним кліком працює без бота, а `/link` у них не буде, поки бот не стане публічним. Повідомлення «напиши боту Sabi» на чужих серверах можуть заплутати гравців.
 - **Спільний Discord-застосунок «Sabi».** Його ID вшито в мод. Перевірити, чи Discord не обмежує кількість серверів, які ним користуються, і чи в профілі застосунку є посилання на Privacy Policy та Terms (Modrinth і Discord можуть спитати).
 - Версії на Modrinth: по одній на кожен лоадер і версію гри (шість jar), номер версії той самий.
@@ -63,7 +62,8 @@ Sabi Auth uses keys instead, the same idea as SSH.
 3. Give it your Discord server's ID: `/sabiauth config discordGuildId <ID>`. That is all: the mod uses the shared
    "Sabi" Discord app with PKCE, with no client secret and no service of ours in between. Your server talks to
    Discord directly. You can also use your own app: `discordClientId` plus the redirect `http://127.0.0.1:53134/sabiauth`.
-4. Optional: `/sabiauth config serverAddresses play.example.com,203.0.113.7` (the addresses players type).
+4. Language of what players see: `/sabiauth config language en` or `uk` (default `en`).
+5. Optional: `/sabiauth config serverAddresses play.example.com,203.0.113.7` (the addresses players type).
 
 ## Commands (op level 3+, console, RCON)
 

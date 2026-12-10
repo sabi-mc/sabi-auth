@@ -2,6 +2,7 @@ package dev.sabi.auth.fabric.mixin;
 
 //? if >=1.20.5 {
 import com.mojang.authlib.GameProfile;
+import dev.sabi.auth.AuthServer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerLoginPacketListenerImpl;
@@ -31,7 +32,7 @@ public abstract class RefuseDuplicateLoginMixin {
         *///?}
         if (players.getPlayer(id) != null || players.getPlayerByName(name) != null) {
             ((ServerLoginPacketListenerImpl) (Object) this).disconnect(Component.literal(
-                    "Цей нік уже в грі.\nЯкщо це ти й гра щойно вилетіла, зачекай 30 секунд і зайди знову."));
+                    AuthServer.nameInGame()));
             ci.cancel();
         }
     }

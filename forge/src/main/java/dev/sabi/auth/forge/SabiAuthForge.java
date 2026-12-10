@@ -150,14 +150,14 @@ public final class SabiAuthForge {
             } else if (!p.challenged) {
                 // Wait for Forge to learn the client's channels (its mod list reply), then challenge or turn away.
                 if (NetworkHooks.isVanillaConnection(c)) {
-                    conn.kick(AuthServer.NEED_MOD);
+                    conn.kick(AuthServer.needMod());
                     return;
                 }
                 ConnectionData data = NetworkHooks.getConnectionData(c);
                 if (!c.isMemoryConnection()) {
                     if (data == null) return;
                     if (!data.getChannels().containsKey(CHANNEL)) {
-                        conn.kick(AuthServer.NEED_MOD);
+                        conn.kick(AuthServer.needMod());
                         return;
                     }
                 }

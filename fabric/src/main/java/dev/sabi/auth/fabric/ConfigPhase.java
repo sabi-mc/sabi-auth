@@ -112,7 +112,7 @@ final class ConfigPhase {
 
         ServerConfigurationConnectionEvents.CONFIGURE.register((handler, server) -> {
             if (!ServerConfigurationNetworking.canSend(handler, Challenge.TYPE)) {
-                handler.disconnect(Component.literal(AuthServer.NEED_MOD));
+                handler.disconnect(Component.literal(AuthServer.needMod()));
                 return;
             }
             handler.addTask(new AuthTask(auth.begin(new Conn(handler))));

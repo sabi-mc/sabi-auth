@@ -97,7 +97,7 @@ public final class LoginPhase {
         // Receivers run on the Netty thread; AuthServer runs on the server thread. Sizes capped: untrusted input.
         ServerLoginNetworking.registerGlobalReceiver(CHALLENGE, (server, handler, understood, buf, sync, sender) -> {
             if (!understood) { // vanilla client, or a Sabi Auth from before 0.5
-                handler.disconnect(Component.literal(AuthServer.NEED_MOD));
+                handler.disconnect(Component.literal(AuthServer.needMod()));
                 return;
             }
             byte[] key = buf.readByteArray(256);

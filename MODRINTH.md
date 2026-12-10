@@ -65,6 +65,8 @@ Sabi Auth uses keys instead, the same idea as SSH.
 4. Language of what players see: `/sabiauth config language en` or `uk` (default `en`).
 5. Optional: `/sabiauth config serverAddresses play.example.com,203.0.113.7` (the addresses players type).
 
+Step-by-step guide, every setting and what to do about common kicks: [SETUP.md](https://github.com/sabi-mc/sabi-auth/blob/main/docs/SETUP.md). No bot or panel needed.
+
 ## Commands (op level 3+, console, RCON)
 
 | Command | What it does |

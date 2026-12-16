@@ -5,67 +5,74 @@
 <h1 align="center">Sabi Auth</h1>
 
 <p align="center">
-  Вхід без паролів для offline-серверів Minecraft.<br>
-  Частина <a href="https://github.com/sabi-mc/sabi">Sabi</a> · Fabric 1.20.1 · 1.21.1 · 1.21.11 · 26.2 · NeoForge 1.21.1 · Forge 1.20.1
+  Passwordless login for offline-mode Minecraft servers.<br>
+  Part of <a href="https://github.com/sabi-mc">Sabi</a> · Fabric 1.20.1 · 1.21.1 · 1.21.11 · 26.2 · NeoForge 1.21.1 · Forge 1.20.1
 </p>
 
 ---
 
-## Як це працює
+## How it works
 
-- **Кожен вхід** — challenge-response на **Ed25519**: сервер дає випадковий nonce, клієнт підписує його своїм приватним ключем, сервер перевіряє підпис. Пароль не потрібен, перехоплювати нічого.
-- **Новий ключ** (перший вхід, новий ПК) сервер не довіряє сам: гра відкриває в браузері сторінку Discord «Authorize», один клік — і ключ записується, а нік прив'язується до цього Discord. Хто вже авторизував Sabi (перевстановив гру), заходить узагалі без кліку. Пускає лише учасників вашого Discord-сервера.
-- **Запасний шлях:** адмін пускає гравця, що чекає, командою `/sabiauth approve <нік>`. З ботом Sabi (необов'язковий, `discordBot=true`) гравець сам вводить код з екрана: `/link КОД`. Старі гравці (зайшли ще до Discord-режиму) при наступному вході один раз прив'язують нік у браузері.
-- **Захист:** чужий нік не займеш; старий нік без старого ключа не забереш; ніхто не викине гравця, зайшовши під його ніком; ліміти на запити, що чекають.
-- Мод потрібен **і на сервері, і на клієнті** (один jar під свій лоадер). Клієнт без мода не зайде.
-- **Прозорість:** без телеметрії й без наших серверів, токен Discord не читається. Що саме мод читає, пише й куди підключається — у [PRIVACY.md](PRIVACY.md).
+- **Every join** is an **Ed25519** challenge-response: the server sends a random nonce, the client signs it with its
+  private key, the server checks the signature. No password, nothing worth sniffing.
+- **A new key** (first join, new PC) isn't trusted by itself: the game opens Discord's “Authorize” page in the
+  browser, one click, and the key is saved and the name is linked to that Discord account. Someone who already
+  authorized Sabi (reinstalled the game) gets in without a click. Only members of your Discord server get in.
+- **Fallback:** an admin lets a waiting player in with `/sabiauth approve <name>`. With the optional Sabi bot
+  (`discordBot=true`) the player can also send the code from the connect screen: `/link CODE`. Players from before
+  Discord mode link their name in the browser once, on their next join.
+- **Protection:** nobody takes someone else's name; an old name can't be taken without its old key; joining under the
+  name of someone online doesn't kick them; a login can't be relayed from another server; limits on waiting logins.
+- The mod is needed **on the server and on every client** (one jar for your loader). A client without it can't join.
+- **Transparency:** no telemetry and no servers of ours; the Discord token is never read. Everything the mod reads,
+  writes and connects to is in [PRIVACY.md](PRIVACY.md).
 
-## Встановлення
+## Installing
 
-Покрокова інструкція для адміна (англійською): **[docs/SETUP.md](docs/SETUP.md)** — базовий режим за 2 хвилини або
-вхід через Discord, усі команди й налаштування, що робити з типовими кіками. Мод самодостатній: бот і панель не потрібні.
+Step-by-step guide for admins: **[docs/SETUP.md](docs/SETUP.md)** — basic mode in 2 minutes or login with Discord,
+every command and setting, what to do about each kick. The mod works on its own: no bot or panel needed.
 
-Коротко: jar під свій лоадер і версію з [Releases](https://github.com/sabi-mc/sabi-auth/releases) у `mods/` — на
-сервері й у кожного гравця; `online-mode=false`; для Discord — `/sabiauth config discordGuildId <ID>` і
-`/sabiauth config requireDiscord true`.
+In short: the jar for your loader and version from [Releases](https://github.com/sabi-mc/sabi-auth/releases) into
+`mods/` on the server and for every player; `online-mode=false`; for Discord, `/sabiauth config discordGuildId <ID>`
+and `/sabiauth config requireDiscord true`.
 
-## Команди (op рівня 3+, консоль, RCON)
+## Commands (op level 3+, console, RCON)
 
-| Команда | Що робить |
+| Command | What it does |
 |---|---|
-| `/sabiauth reset <нік>` | забути ключ (гравець загубив його) |
-| `/sabiauth ban <нік>` / `unban` | бан ключа й Discord-акаунта (кікає онлайн; ключ не пройде під жодним ніком, а Discord не підтвердить інший нік) |
-| `/sabiauth unlink <нік>` | відв'язати нік від Discord |
-| `/sabiauth pending` | хто чекає з кодом: `Pending: нік=код;` |
-| `/sabiauth approve <нік>` / `deny` | пустити / відхилити того, хто чекає, без Discord |
-| `/sabiauth redeem <код> <discordId>` | для бота: підтвердити код |
-| `/sabiauth config` | поточні налаштування одним рядком |
-| `/sabiauth config <ключ> <значення>` | змінити й застосувати одразу: `requireDiscord`, `language` (`en`/`uk`), `discordGuildId`, `discordClientId`, `discordRedirect`, `serverAddresses` (порожньо: перша публічна адреса, через яку зайшли, запишеться сама), `discordRecheckDays` (раз на скільки днів перевіряти, що гравець ще на Discord-сервері; `0` — ніколи), `discordBot` (`true` — є бот Sabi, гравцям показується його `/link`) (`default` — значення за замовчуванням) |
+| `/sabiauth reset <name>` | forget the key (the player lost it) |
+| `/sabiauth ban <name>` / `unban` | ban the key and the Discord account (kicks if online; the key can't join under any name, the Discord account can't confirm another name) |
+| `/sabiauth unlink <name>` | untie the name from Discord |
+| `/sabiauth pending` | who's waiting with a code: `Pending: name=code;` |
+| `/sabiauth approve <name>` / `deny` | let in / turn away a waiting player without Discord |
+| `/sabiauth redeem <code> <discordId>` | for the bot: confirm a code |
+| `/sabiauth config [<setting> <value>]` | show or change settings, applied at once; every setting is in [SETUP.md](docs/SETUP.md#every-setting) |
 
-## Збірка
+## Building
 
-NeoForge і Forge: JDK 21 (і JDK 17 для Forge), з кореня `.\gradlew.bat build` → `neoforge/build/libs/`, `forge/build/libs/`.
+NeoForge and Forge: JDK 21 (and JDK 17 for Forge); from the repo root `./gradlew build` → `neoforge/build/libs/`,
+`forge/build/libs/`. `./gradlew check` also runs `SelfCheck`, the login scenarios without Minecraft.
 Dev: `:neoforge:runServer`, `:neoforge:runClient`, `:forge:…`.
 
-Fabric — окрема збірка в `fabric/` на [Stonecutter](https://stonecutter.kikugie.dev/): один код на всі версії, відмінності —
-коментарями `//? if`. Gradle там іде на **JDK 25** (Loom для 26.x), Minecraft — на 17/21/25 сам.
-`cd fabric; .\gradlew.bat build` → `versions/<версія>/build/libs/`. Dev: `:1.20.1:runServer`, `:1.20.1:runClient`.
-Код у `src/` — у стані активної версії (1.21.11); щоб редагувати іншу, задача «Set active project to …», перед комітом — «Reset active project».
-Сервери слухають один порт: запускай по одному.
+Fabric is a separate build in `fabric/` on [Stonecutter](https://stonecutter.kikugie.dev/): one source for every
+version, differences in `//? if` comments. Gradle there runs on **JDK 25** (Loom for 26.x); Minecraft picks 17/21/25
+by itself. `cd fabric; ./gradlew build` → `versions/<version>/build/libs/`. Dev: `:1.20.1:runServer`,
+`:1.20.1:runClient`. The code in `src/` is in the state of the active version (1.21.11); to edit another, run
+“Set active project to …”, and “Reset active project” before committing. Dev servers share one port: run one at a time.
 
 ```
-common/    чиста Java без Minecraft: Ed25519, сховище ключів, уся логіка входу (AuthServer), Discord OAuth2 + PKCE; SelfCheck у `gradlew check`
-fabric/    Fabric 1.20.1–26.2 (Stonecutter): ConfigPhase — етап конфігурації (1.20.5+), LoginPhase — етап логіна (1.20.1),
-           команди, Mixin проти кіку дублем
-neoforge/  NeoForge 1.21.1 (протокол той самий, що у Fabric 1.20.5+)
-forge/     Forge 1.20.1: етапу конфігурації нема, тож вхід перевіряється на етапі логіна (PlayerNegotiationEvent)
-mc-common/ команди /sabiauth, спільні для NeoForge і Forge
+common/    plain Java, no Minecraft: Ed25519, key store, all login logic (AuthServer), Discord OAuth2 + PKCE; SelfCheck
+fabric/    Fabric 1.20.1–26.2 (Stonecutter): ConfigPhase — configuration stage (1.20.5+), LoginPhase — login stage (1.20.1),
+           commands, mixin against duplicate-login kicks
+neoforge/  NeoForge 1.21.1 (same protocol as Fabric 1.20.5+)
+forge/     Forge 1.20.1: no configuration stage, so the login is checked at the login stage (PlayerNegotiationEvent)
+mc-common/ /sabiauth commands shared by NeoForge and Forge
 ```
 
-## Ліцензія
+## License
 
-Код — [Mozilla Public License 2.0](LICENSE): користуйся, змінюй, вбудовуй у свої проєкти й модпаки; якщо
-роздаєш змінену версію, змінені файли цього коду мають лишатися відкритими під MPL-2.0.
+Code: [Mozilla Public License 2.0](LICENSE). Use it, change it, put it in your projects and modpacks; if you
+distribute a changed version, the changed files of this code stay open under MPL-2.0.
 
-Назва «Sabi» та іконки (логотипи) під цю ліцензію **не** підпадають: вони лише для проєкту Sabi.
-Форк можна робити, але під іншою назвою та з іншими іконками, щоб ніхто не плутав його з оригіналом.
+The “Sabi” name and icons (logos) are **not** covered by that license: they're for the Sabi project only. Forks are
+welcome, under a different name and with different icons, so nobody mistakes them for the original.

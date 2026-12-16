@@ -235,9 +235,15 @@ public final class SelfCheck {
         Fake bobAgain = new Fake("Bob");
         login(srv, bobAgain, bobKey, "play.example.com");
         assert bobAgain.last().equals("pass") : bobAgain.log;
+        // with no room for new keys, a known one still gets its re-check (a flood of fake keys can't lock it out)
+        assert srv.setConfig("maxWaiting", "0", "test").contains("maxWaiting=0;");
+        Fake mallory = new Fake("Mallory");
+        login(srv, mallory, SabiAuth.loadOrCreateKey(dir.resolve("mallory.key")), "play.example.com");
+        assert mallory.last().startsWith("kick Too many logins") : mallory.log;
         Fake erin = new Fake("Erin");
         login(srv, erin, erinKey, "play.example.com");
         assert erin.log.get(0).startsWith("wait Checking in your browser") && erin.last().startsWith("discord ") : erin.log;
+        srv.setConfig("maxWaiting", "20", "test");
         srv.onDisconnect(erin);
         srv.setConfig("discordRecheckDays", "0", "test");
         Fake erinOff = new Fake("Erin");

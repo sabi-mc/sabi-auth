@@ -30,7 +30,7 @@ Start with A. You can switch to B at any time.
 ## A. Basic setup
 
 1. **Download the right file.** Get the jar that matches your loader and Minecraft version from
-   [Releases](https://github.com/sabi-mc/sabi-auth/releases). For example, `sabi-auth-0.7.0+fabric.1.21.11.jar` is
+   [Releases](https://github.com/sabi-mc/sabi-auth/releases). For example, `sabi-auth-1.0.0+fabric.1.21.11.jar` is
    for Fabric on 1.21.11.
 2. **Put it on the server.** Copy the jar into the server's `mods/` folder.
 3. **Give it to every player.** Each player puts **the same jar** into their own `mods/` folder. The mod is needed on
@@ -49,6 +49,10 @@ join, the server remembers that key for their name. From then on, only that key 
 **When a player moves to a new PC or reinstalls the game,** their key is gone and the server kicks them with
 “This name is registered with another key”. Run `/sabiauth reset <name>` and they can join again. If they can copy
 their old `sabiauth/client.key` file to the new game folder instead, nothing needs resetting.
+
+**Tell players to keep that file to themselves.** Whoever has a copy of `sabiauth/client.key` can join under that
+name, so a game folder or modpack shared with friends must not include the `sabiauth/` folder. If a key may have
+leaked, `/sabiauth reset <name>` makes it useless.
 
 ## B. With Discord
 
@@ -148,6 +152,7 @@ file, so they apply without a restart.
 | `discordClientId` | empty | Leave empty to use the shared “Sabi” Discord app. See below. |
 | `discordRedirect` | empty | Only with your own Discord app. See below. |
 | `discordRecheckDays` | `7` | With Discord mode: every this many days a player's join checks in the browser (no click) that they're still on your Discord server. Someone you removed from Discord can't join after that. `0` turns it off. |
+| `maxWaiting` | `20` | How many new keys may wait for Discord or an admin at once (at most 2 from one IP). Players whose key the server knows never count, so a flood of fake joins can't lock them out. Raise it if a crowd joins for the first time. |
 | `discordBot` | `false` | `true` only if the Sabi Discord bot runs for your server: players are then also told to send its `/link` a code. |
 
 ### Your own Discord app (optional)
@@ -173,6 +178,7 @@ You don't need a client secret or a bot for this.
 | “You're banned on this server” | You banned their key or their Discord account: `/sabiauth unban <name>`. |
 | “This name is a server operator's” | An op's first join: `/sabiauth approve <name>` if it's really them. |
 | “This login was signed for …, not for this server” | They joined through an address you didn't list. Add it to `serverAddresses`. |
+| “Too many logins are waiting for confirmation” | Many new players (or someone flooding the server) are waiting at once. They can try again in a few minutes, or raise `maxWaiting`. |
 | “Time's up (5 min)” | They didn't confirm in Discord. Ask them to join again, or use `approve` while they wait. |
 | “This name is already in the game” | The game probably crashed a moment ago. Wait 30 seconds and join again. |
 
@@ -185,5 +191,5 @@ All of it is listed in [PRIVACY.md](../PRIVACY.md).
 ## Optional extras
 
 Sabi Auth is part of [Sabi](https://github.com/sabi-mc), a set of mods and tools for running a Minecraft server. A
-Discord bot (players type `/link <code>` in Discord instead of waiting for you to approve) and a web admin panel are
-being built there. The mod doesn't need either of them.
+Discord bot (players type `/link <code>` in Discord instead of waiting for you to approve; turn on `discordBot` for
+it) and a web admin panel are being built there. The mod doesn't need either of them.

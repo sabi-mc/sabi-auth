@@ -1,88 +1,95 @@
-# Прозорість: що робить Sabi Auth і чого не робить
+# Transparency: what Sabi Auth does and doesn't do
 
-Sabi Auth — мод входу. Нижче **все**, що він читає, записує і куди підключається. Якщо щось тут не збігається з
-кодом — це баг, напиши нам.
+Sabi Auth is a login mod. Below is **everything** it reads, writes and connects to. If anything here doesn't match
+the code, that's a bug: please open an issue.
 
-## Чого мод не робить
+## What the mod doesn't do
 
-- **Не читає** токен Discord, паролі, cookies, файли браузера, інші моди чи будь-які файли поза своєю текою.
-- **Не надсилає** нічого нам: у Sabi немає свого сервера, телеметрії, аналітики, «перевірки оновлень».
-- **Не просить** пароль ні від гри, ні від Discord. Вхід у Discord відбувається на сайті `discord.com` у твоєму браузері.
-- **Не читає** твої повідомлення, друзів чи список твоїх Discord-серверів і нічого не пише від твого імені.
-- **Не запускає** жодних програм. Єдине, що він відкриває, — сторінку `discord.com` у браузері, коли просить підтвердити вхід.
+- **Doesn't read** your Discord token, passwords, cookies, browser files, other mods or any files outside its own folder.
+- **Doesn't send** anything to us: Sabi has no server of its own, no telemetry, no analytics, no update checks.
+- **Doesn't ask** for a password, neither the game's nor Discord's. Logging in to Discord happens on `discord.com` in
+  your own browser.
+- **Doesn't read** your messages, friends or the list of your Discord servers, and doesn't post anything as you.
+- **Doesn't start** any programs. The only thing it opens is a `discord.com` page in your browser when it asks you to
+  confirm a login.
 
-## У гравця (клієнт)
+## On the player's computer (client)
 
-**Файли.** Один файл: `<тека гри>/sabiauth/client.key` — твій ключ Ed25519, створюється при першому запуску.
-Приватна частина **ніколи не залишає твій комп'ютер**: сервер отримує лише публічний ключ і підпис.
+**Files.** One file: `<game folder>/sabiauth/client.key`, your Ed25519 key, created on first launch. The private
+part **never leaves your computer**: the server only gets the public key and a signature.
 
-**Мережа.**
-1. Звичайне з'єднання гри з сервером, на який ти заходиш. Мод передає ним лише:
-   публічний ключ, підпис, адресу сервера, яку ти ввів (щоб інший сервер не міг переслати твій вхід),
-   а під час входу через Discord — одноразовий код від Discord і одноразовий PKCE-ключ.
-2. Лише коли сервер просить підтвердити новий ключ через Discord:
-   - мод відкриває в браузері `https://discord.com/oauth2/authorize?...` — адресу будує сам мод, хост завжди
-     `discord.com` (сервер передає тільки ID застосунку, тож підсунути інший сайт не може);
-   - на ≤ 6 хвилин відкриває слухача на `127.0.0.1:53134` — до нього можна достукатися **тільки з твого
-     комп'ютера**, він приймає лише один редірект від Discord зі спільним «state» і одразу закривається.
+**Network.**
+1. The game's usual connection to the server you join. Through it the mod sends only: the public key, a signature,
+   the server address you typed (so another server can't relay your login), and during a Discord login a one-time
+   code from Discord and a one-time PKCE key.
+2. Only when the server asks to confirm a new key through Discord:
+   - the mod opens `https://discord.com/oauth2/authorize?...` in your browser. The mod builds that address itself and
+     the host is always `discord.com` (the server only sends an app ID, so it can't slip in another site);
+   - for up to 6 minutes it listens on `127.0.0.1:53134`. Only **your own computer** can reach it; it takes one
+     redirect from Discord with the matching “state” and closes at once.
 
-**Що бачить Discord-дозвіл.** Сторінка Discord попросить дозвіл `guilds.members.read`. Він дає змогу прочитати
-**твоє членство в одному Discord-сервері**: той, який вказав адмін гри. Відповідь Discord містить твій профіль на
-цьому сервері (ID, ім'я, нікнейм, ролі, дату входу). Мод бере з неї **лише ID**, решту одразу відкидає. Список
-твоїх серверів (`guilds`), пошту (`email`), повідомлення, друзів цей дозвіл не дає.
+**What the Discord permission shows.** Discord's page asks for `guilds.members.read`. It lets the mod read **your
+membership in one Discord server**: the one the game's admin set. Discord's answer holds your profile on that server
+(ID, name, nickname, roles, join date). The mod takes **only the ID** and drops the rest. This permission doesn't give
+the list of your servers (`guilds`), your email, messages or friends.
 
-Відкликати дозвіл: Discord → Налаштування → **Авторизовані програми** → Sabi → Деавторизувати. Наступний
-вхід з новим ключем тоді знову попросить один клік.
+To revoke it: Discord → Settings → **Authorized Apps** → Sabi → Deauthorize. Your next join with a new key then
+asks for one click again.
 
-## На сервері гри
+## On the game server
 
-**Мережа.** Лише `discord.com`, лише під час входу через Discord, два запити:
-1. `POST https://discord.com/api/v10/oauth2/token` — обміняти код на токен (PKCE, **без жодного секрету**);
-2. `GET https://discord.com/api/v10/users/@me/guilds/<ID сервера>/member` — дізнатися ID і чи ти учасник.
+**Network.** Only `discord.com`, only during a Discord login, two requests:
+1. `POST https://discord.com/api/v10/oauth2/token` — swap the code for a token (PKCE, **no secret at all**);
+2. `GET https://discord.com/api/v10/users/@me/guilds/<server ID>/member` — learn your ID and whether you're a member.
 
-Токен використовується один раз, **не зберігається і не пишеться в лог**. Сервер не звертається до Discord за
-твоїм токеном пізніше. Раз на `discordRecheckDays` днів (за замовчуванням 7) вхід у гру сам проходить цей обмін ще
-раз, щоб перевірити, що ти досі на Discord-сервері.
+The token is used once, **not stored and not logged**. The server never asks Discord for your token later. Every
+`discordRecheckDays` days (7 by default) a join goes through this exchange again by itself, to check you're still on
+the Discord server.
 
-**Файли** (тека `config/sabiauth/`):
-| Файл | Що в ньому |
+**Files** (folder `config/sabiauth/`):
+
+| File | What's in it |
 |---|---|
-| `config.properties` | налаштування адміна |
-| `keys.properties` | нік → публічний ключ; нік → Discord ID і день останньої перевірки в Discord; забанені ключі й Discord ID |
+| `config.properties` | the admin's settings |
+| `keys.properties` | name → public key; name → Discord ID and the day of the last Discord check; banned keys and Discord IDs |
 
-Ще мод **читає** `ops.json` сервера (лише ніки операторів), щоб їхні ніки не можна було зайняти через Discord.
+The mod also **reads** the server's `ops.json` (operators' names only), so their names can't be claimed through Discord.
 
-Одноразові коди для `/link` живуть лише в пам'яті й зникають за 5–10 хв.
+One-time codes for `/link` live in memory only and are gone in 5–10 minutes.
 
-**Лог сервера** містить: нік, результат входу, адресу, через яку зайшов гравець, і Discord ID при вході через
-Discord. Це бачить адмін сервера (як і твою IP-адресу — це робить сам Minecraft).
+**The server log** has: the name, the login result, the address the player joined through, and the Discord ID on a
+Discord login. The server's admin sees this (as they see your IP address: Minecraft itself does that).
 
-## Хто що бачить
+## Who sees what
 
-| Хто | Що бачить |
+| Who | What they see |
 |---|---|
-| **Ми (автори Sabi)** | Нічого з того, що вище. Ні токенів, ні ID, ні ніків: обмін іде напряму між сервером гри і Discord, нашого сервісу посередині немає. Застосунок «Sabi» в Discord — лише ID, через який Discord показує сторінку дозволу. |
-| **Адмін сервера гри** | Твій нік, публічний ключ, Discord ID, IP і адресу, через яку ти зайшов. |
-| **Discord** | Що ти дозволив застосунку Sabi прочитати членство (як будь-який «Увійти через Discord»). |
-| **Інші гравці** | Нічого нового. |
+| **Us (Sabi's authors)** | None of the above. No tokens, IDs or names: the exchange goes straight between the game server and Discord, with no service of ours in between. The “Sabi” Discord app is only an ID through which Discord shows its permission page. |
+| **The game server's admin** | Your name, public key, Discord ID, IP and the address you joined through. |
+| **Discord** | That you allowed the Sabi app to read your membership (like any “Log in with Discord”). |
+| **Other players** | Nothing new. |
 
-Хто не хоче залежати навіть від ID нашого застосунку, вписує свій (`discordClientId`) — див. README.
+To depend not even on our app's ID, an admin sets their own (`discordClientId`): see [SETUP.md](docs/SETUP.md#your-own-discord-app-optional).
 
-## Як перевірити самому
+## Check it yourself
 
-- Весь мережевий код — у двох файлах, спільних для всіх лоадерів:
-  [`DiscordLoopback.java`](common/src/main/java/dev/sabi/auth/DiscordLoopback.java) (клієнт) і
-  [`DiscordOAuth.java`](common/src/main/java/dev/sabi/auth/DiscordOAuth.java) (сервер).
-  Пошук `URI.create`, `openConnection`, `ServerSocket` по репозиторію знаходить лише їх.
-- Робота з файлами — `SabiAuth.loadOrCreateKey` / `writeAtomically`, `KeyStore` і конфіг в `AuthServer.java`, усе в `common/`.
-  Шари під Fabric, NeoForge і Forge лише передають пакети й команди.
-- Криптографія — лише вбудована в Java (Ed25519, SHA-256), власної немає.
-- Jar можна зібрати самому: `.\gradlew.bat build`. У кожному релізі вказано SHA-256 jar-файлу.
+- All network code is in two files shared by every loader:
+  [`DiscordLoopback.java`](common/src/main/java/dev/sabi/auth/DiscordLoopback.java) (client) and
+  [`DiscordOAuth.java`](common/src/main/java/dev/sabi/auth/DiscordOAuth.java) (server).
+  Searching the repo for `URI.create`, `openConnection`, `ServerSocket` finds only them.
+- File access: `SabiAuth.loadOrCreateKey` / `writeAtomically`, `KeyStore` and the config in `AuthServer.java`, all in
+  `common/`. The Fabric, NeoForge and Forge layers only pass packets and commands.
+- Cryptography is only what Java has built in (Ed25519, SHA-256); there's none of our own.
+- You can build the jar yourself: `./gradlew build`. Every release lists the SHA-256 of each jar.
 
-## Чесні обмеження
+## Honest limits
 
-- `client.key` лежить на диску без пароля, як cookie браузера: хто має доступ до твого комп'ютера, може його
-  скопіювати. Не передавай цей файл нікому. Загубив або підозрюєш крадіжку — адмін робить `/sabiauth reset`.
-- Сервер з `online-mode=false` (як у піратських серверів загалом) не шифрує трафік гри. Підпис від цього
-  не страждає: він одноразовий і прив'язаний до сервера, повторно його не використати.
-- Захист від пересилання входу працює, лише якщо адмін вписав `serverAddresses`.
+- `client.key` sits on disk without a password, like a browser cookie: anyone with access to your computer or a copy
+  of your game folder can copy it. **Don't share your game folder or this file** (send modpacks without the
+  `sabiauth/` folder). If you lose it or suspect it was copied, ask the admin for `/sabiauth reset <name>`: the copied
+  key stops working, and in Discord mode your next join links a new key to your Discord again.
+- An `online-mode=false` server doesn't encrypt the game's traffic (that's Minecraft, not the mod). The login itself
+  doesn't suffer: the signature is one-time and tied to the server, so it can't be reused. Chat and gameplay after
+  the login are still unencrypted, as on any offline-mode server.
+- Relay protection checks the address the player typed against `serverAddresses`. While that's empty, the server
+  saves the first public address someone joins through; until that first join, any address is accepted.

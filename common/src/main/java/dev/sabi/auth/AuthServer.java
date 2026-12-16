@@ -61,6 +61,8 @@ public final class AuthServer {
             "language", "en|uk",
             // days between Discord membership re-checks of a linked player on join; 0: never
             "discordRecheckDays", "\\d{1,3}",
+            // unknown keys that may wait on the connect screen at once (anti-spam); 2 per IP whatever this is
+            "maxWaiting", "\\d{1,3}",
             "discordGuildId", "\\d{15,21}",
             // "default": the shared "Sabi" app and its redirect
             "discordClientId", "default|\\d{15,21}",
@@ -75,8 +77,9 @@ public final class AuthServer {
     private record Code(String name, byte[] key, Connection conn, String ip, long deadline, String state, String host, boolean old) {}
 
     static final long HOLD_MS = 5 * 60_000L, LINK_MS = 10 * 60_000L;
-    // Anti-spam: unknown keys hold connections, so cap them (players with a known key never wait).
-    static final int MAX_HELD = 20, MAX_HELD_PER_IP = 2;
+    // Anti-spam: unknown keys hold connections, so cap them (maxWaiting). Players with a known key aren't capped:
+    // they're bounded by the names registered, and a flood of fake keys mustn't lock them out of their re-check.
+    static final int MAX_HELD_PER_IP = 2;
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final KeyStore store;
@@ -89,6 +92,7 @@ public final class AuthServer {
     private volatile boolean requireDiscord;
     private volatile boolean bot;                         // the Sabi bot serves /link for this server
     private volatile int recheckDays;                     // 0: a linked player's Discord membership isn't re-checked
+    private volatile int maxHeld;                         // unknown keys waiting at once
     private volatile DiscordOAuth discord;               // null: no one-click login, codes only
     private volatile Set<String> addresses = Set.of();   // empty: any address (no relay protection)
     /** Addresses players with known keys came in through lately: a hint for filling in serverAddresses. */
@@ -199,9 +203,9 @@ public final class AuthServer {
             return;
         }
         String ip = c.ip();
-        long fromIp = codes.values().stream().filter(x -> x.conn() != null && ip.equals(x.ip())).count();
-        long held = codes.values().stream().filter(x -> x.conn() != null).count();
-        if (held >= MAX_HELD || fromIp >= MAX_HELD_PER_IP) {
+        long fromIp = codes.values().stream().filter(x -> x.conn() != null && !x.old() && ip.equals(x.ip())).count();
+        long held = codes.values().stream().filter(x -> x.conn() != null && !x.old()).count();
+        if (!old && (held >= maxHeld || fromIp >= MAX_HELD_PER_IP)) {
             c.kick(Lang.t("Too many logins are waiting for confirmation. Try again in a few minutes.",
                     "Забагато входів чекають підтвердження. Спробуй за кілька хвилин."));
             return;
@@ -376,6 +380,7 @@ public final class AuthServer {
         return "Config: requireDiscord=" + requireDiscord
                 + "; discordBot=" + bot
                 + "; discordRecheckDays=" + recheckDays
+                + "; maxWaiting=" + maxHeld
                 + "; language=" + Lang.t("en", "uk")
                 + "; discordClientId=" + cfg.getProperty("discordClientId", "").trim()
                 + "; discordGuildId=" + cfg.getProperty("discordGuildId", "").trim()
@@ -489,6 +494,8 @@ public final class AuthServer {
         bot = Boolean.parseBoolean(cfg.getProperty("discordBot", "").trim());
         String days = cfg.getProperty("discordRecheckDays", "").trim();
         recheckDays = days.matches("\\d{1,3}") ? Integer.parseInt(days) : 7;
+        String max = cfg.getProperty("maxWaiting", "").trim();
+        maxHeld = max.matches("\\d{1,3}") ? Integer.parseInt(max) : 20;
         Lang.set(cfg.getProperty("language", "en").trim());
         discord = require ? DiscordOAuth.load(cfg) : null;
         Set<String> a = new LinkedHashSet<>();
@@ -549,6 +556,9 @@ public final class AuthServer {
                     # With requireDiscord=true: every this many days a linked player's join checks in the browser
                     # (no click) that they're still on your Discord server. 0 = never.
                     discordRecheckDays=7
+                    # New keys that may wait for Discord on the connect screen at once (2 per IP at most).
+                    # Players whose key the server knows never count. Raise it if a crowd joins for the first time.
+                    maxWaiting=20
                     # Language of what players see (kick reasons, the connect screen, chat): en or uk.
                     language=en
                     # With requireDiscord=true: log in with Discord in one click (OAuth2 with PKCE, no secrets).

@@ -9,6 +9,12 @@
   Part of <a href="https://github.com/sabi-mc">Sabi</a> · Fabric 1.20.1 · 1.21.1 · 1.21.11 · 26.2 · NeoForge 1.21.1 · Forge 1.20.1
 </p>
 
+<p align="center">
+  <a href="https://github.com/sabi-mc/sabi-auth/actions/workflows/build.yml"><img src="https://github.com/sabi-mc/sabi-auth/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <a href="https://github.com/sabi-mc/sabi-auth/releases/latest"><img src="https://img.shields.io/github/v/release/sabi-mc/sabi-auth" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-blue" alt="License: MPL-2.0"></a>
+</p>
+
 ---
 
 ## How it works

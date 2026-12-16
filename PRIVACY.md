@@ -73,12 +73,14 @@ To depend not even on our app's ID, an admin sets their own (`discordClientId`):
 
 ## The Sabi Discord bot
 
-The “Sabi” Discord app is also a bot, which runs only on the Discord servers of the Sabi project (it isn't public and
-leaves any other server). The mod doesn't need it. Where it runs:
+The Sabi bot is a separate program: the mod doesn't need it, and the bot doesn't need the mod. Admins who run it
+(for example from Sabi Panel) use their own Discord app and token, so their copy is theirs, not ours. Our own copy
+runs as the “Sabi” Discord app, the same app the mod's browser login uses, and only on the Sabi project's Discord
+servers (it isn't public and leaves any other server). This section is about what the bot does wherever it runs:
 
 - **It reads no messages.** It connects to Discord with no privileged intents, so it sees only the slash commands
   sent to it (`/link`, `/status`, the admin commands) and who sent them.
-- `/link CODE` passes the code and your Discord ID to the game server, which links your name as with a browser login.
+- On a game server with Sabi Auth, `/link CODE` passes the code and your Discord ID to it, which links your name as with a browser login.
 - For the game server's admin panel it fetches, for each linked player, their Discord display name, username and role
   IDs on that Discord server, and writes them with the server's role names into `config/sabiauth/discord.json` in the
   game server's folder. Roles the admin chooses become name badges in the game.

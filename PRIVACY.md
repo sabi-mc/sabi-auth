@@ -73,8 +73,8 @@ To depend not even on our app's ID, an admin sets their own (`discordClientId`):
 
 ## The Sabi Discord bot
 
-The Sabi bot is a separate program: the mod doesn't need it, and the bot doesn't need the mod. Admins who run it
-(for example from Sabi Panel) use their own Discord app and token, so their copy is theirs, not ours. Our own copy
+The Sabi bot is a separate program: the mod doesn't need it, and the bot doesn't need the mod. Anyone running
+their own copy gives it their own Discord app's token (in `bot.properties`), so that copy is theirs, not ours. Our own copy
 runs as the “Sabi” Discord app, the same app the mod's browser login uses, and only on the Sabi project's Discord
 servers (it isn't public and leaves any other server). This section is about what the bot does wherever it runs:
 

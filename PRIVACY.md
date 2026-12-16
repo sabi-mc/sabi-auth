@@ -64,12 +64,28 @@ Discord login. The server's admin sees this (as they see your IP address: Minecr
 
 | Who | What they see |
 |---|---|
-| **Us (Sabi's authors)** | None of the above. No tokens, IDs or names: the exchange goes straight between the game server and Discord, with no service of ours in between. The “Sabi” Discord app is only an ID through which Discord shows its permission page. |
+| **Us (Sabi's authors)** | Through the mod, none of the above (the Sabi bot only works on our own Discord servers; see below). No tokens, IDs or names: the exchange goes straight between the game server and Discord, with no service of ours in between. The “Sabi” Discord app is only an ID through which Discord shows its permission page. |
 | **The game server's admin** | Your name, public key, Discord ID, IP and the address you joined through. |
 | **Discord** | That you allowed the Sabi app to read your membership (like any “Log in with Discord”). |
 | **Other players** | Nothing new. |
 
 To depend not even on our app's ID, an admin sets their own (`discordClientId`): see [SETUP.md](docs/SETUP.md#your-own-discord-app-optional).
+
+## The Sabi Discord bot
+
+The “Sabi” Discord app is also a bot, which runs only on the Discord servers of the Sabi project (it isn't public and
+leaves any other server). The mod doesn't need it. Where it runs:
+
+- **It reads no messages.** It connects to Discord with no privileged intents, so it sees only the slash commands
+  sent to it (`/link`, `/status`, the admin commands) and who sent them.
+- `/link CODE` passes the code and your Discord ID to the game server, which links your name as with a browser login.
+- For the game server's admin panel it fetches, for each linked player, their Discord display name, username and role
+  IDs on that Discord server, and writes them with the server's role names into `config/sabiauth/discord.json` in the
+  game server's folder. Roles the admin chooses become name badges in the game.
+- Its log has the commands it ran and the Discord username that sent each one.
+- It stores nothing else and sends nothing anywhere but to Discord and the game server it belongs to.
+
+The bot's code is part of the Sabi project and isn't published yet.
 
 ## Check it yourself
 

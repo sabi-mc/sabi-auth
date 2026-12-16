@@ -73,8 +73,9 @@ confirms it with Discord in their browser.
    /sabiauth config serverAddresses play.example.com,203.0.113.7
    ```
    Every login is signed for the address the player typed, so another server can't pass your players' logins on to
-   yours. Not sure which addresses players use? Leave this empty for a day, then `/sabiauth config` lists them as
-   `seenAddresses`.
+   yours. If you skip this step, the first public address a player joins through is saved here by itself (LAN,
+   localhost and Tailscale addresses aren't). Players who use another address are then told which one to use; add
+   theirs with this command. `/sabiauth config` lists the addresses players used lately as `seenAddresses`.
 6. **Check it.** Run `/sabiauth config`. It should show `requireDiscord=true`, your `discordGuildId` and
    `oneClick=on`.
 
@@ -92,6 +93,14 @@ have to do anything.
 
 **If someone isn't on your Discord server,** they're kicked with “You're not on our Discord server”. Invite them,
 and they can join.
+
+**Every 7 days** (`discordRecheckDays`) a join checks again that the player is still on your Discord server: the
+browser opens and closes by itself, no click. Someone you removed from Discord is kicked at that point. To shut
+someone out at once, use `/sabiauth ban <name>`.
+
+**Operators' names** (in `ops.json`) that aren't tied to Discord yet can't be claimed through Discord: otherwise
+anyone on your Discord server could join first under an op's name and get op rights. Such a join waits for you to
+run `/sabiauth approve <name>`; after that the player links Discord on their next join.
 
 **If the browser didn't open or Discord is down,** the player waits on the connect screen for up to 5 minutes. Run
 `/sabiauth pending` to see who's waiting, then `/sabiauth approve <name>` to let them in or `/sabiauth deny <name>`
@@ -118,8 +127,8 @@ All commands need op level 3 or higher. They also work from the server console a
 | `/sabiauth config` | Shows the current settings. |
 | `/sabiauth config <setting> <value>` | Changes a setting and applies it at once. `default` puts back the default value. |
 | `/sabiauth reset <name>` | Forgets a player's key (new PC, lost key). Their next join registers a new key. |
-| `/sabiauth ban <name>` | Bans the player's key. Kicks them if they're online; the key can't join under any name. |
-| `/sabiauth unban <name>` | Lifts that ban. |
+| `/sabiauth ban <name>` | Bans the player's key and their Discord account. Kicks them if they're online; the key can't join under any name, and the Discord account can't confirm another name. |
+| `/sabiauth unban <name>` | Lifts both bans. |
 | `/sabiauth unlink <name>` | Unties a name from its Discord account. |
 | `/sabiauth pending` | Lists players waiting for Discord confirmation. |
 | `/sabiauth approve <name>` | Lets a waiting player in without Discord. |
@@ -135,9 +144,10 @@ file, so they apply without a restart.
 | `language` | `en` | Language players see: `en` or `uk`. |
 | `requireDiscord` | `false` | `true` makes a new key go through Discord (setup B). |
 | `discordGuildId` | empty | Your Discord server's ID. Its members may play. |
-| `serverAddresses` | empty | Addresses players connect with, comma-separated. Empty means not checked. |
+| `serverAddresses` | empty | Addresses players connect with, comma-separated. While empty, the first public address a player joins through is saved here. |
 | `discordClientId` | empty | Leave empty to use the shared “Sabi” Discord app. See below. |
 | `discordRedirect` | empty | Only with your own Discord app. See below. |
+| `discordRecheckDays` | `7` | With Discord mode: every this many days a player's join checks in the browser (no click) that they're still on your Discord server. Someone you removed from Discord can't join after that. `0` turns it off. |
 | `discordBot` | `false` | `true` only if the Sabi Discord bot runs for your server: players are then also told to send its `/link` a code. |
 
 ### Your own Discord app (optional)
@@ -160,6 +170,8 @@ You don't need a client secret or a bot for this.
 | “This name already has a key but isn't linked to Discord yet” | See [Players who joined before you turned Discord on](#players-who-joined-before-you-turned-discord-on). |
 | “You're not on our Discord server” | Invite them to your Discord server. |
 | “This name is linked to another Discord account” | Someone else owns the name. If it's a mistake: `/sabiauth unlink <name>`. |
+| “You're banned on this server” | You banned their key or their Discord account: `/sabiauth unban <name>`. |
+| “This name is a server operator's” | An op's first join: `/sabiauth approve <name>` if it's really them. |
 | “This login was signed for …, not for this server” | They joined through an address you didn't list. Add it to `serverAddresses`. |
 | “Time's up (5 min)” | They didn't confirm in Discord. Ask them to join again, or use `approve` while they wait. |
 | “This name is already in the game” | The game probably crashed a moment ago. Wait 30 seconds and join again. |

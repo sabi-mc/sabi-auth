@@ -11,17 +11,20 @@ import java.util.Properties;
 
 /**
  * Server side: player name -> public key (base64 X.509), persisted as a properties file. Thread-safe.
- * In the same file: "banned.&lt;key&gt;" for banned keys and "discord.&lt;name&gt;" = Discord user id of the
- * name's owner (names can't contain a dot, so no clash).
+ * In the same file: "banned.&lt;key&gt;" for banned keys, "bannedDiscord.&lt;id&gt;" for banned Discord accounts,
+ * "discord.&lt;name&gt;" = Discord user id of the name's owner and "checked.&lt;name&gt;" = day (since 1970) Discord
+ * last vouched for it (names can't contain a dot, so no clash).
  */
 public final class KeyStore {
     private static final String BANNED = "banned.";
     private static final String DISCORD = "discord.";
+    private static final String BANNED_DISCORD = "bannedDiscord.";
+    private static final String CHECKED = "checked.";
     private final Path file;
     private final Properties keys = new Properties();
 
     /** Outcome of binding a key or a name to a Discord account. */
-    public enum Link { OK, OTHER_OWNER, NEEDS_OLD_KEY }
+    public enum Link { OK, OTHER_OWNER, NEEDS_OLD_KEY, BANNED }
 
     public KeyStore(Path file) throws IOException {
         this.file = file;
@@ -45,6 +48,8 @@ public final class KeyStore {
     synchronized SabiAuth.Result check(String name, byte[] publicKey, boolean requireDiscord) throws IOException {
         String presented = Base64.getEncoder().encodeToString(publicKey);
         if (keys.containsKey(BANNED + presented)) return SabiAuth.Result.BANNED;
+        String owner = discordOf(name);
+        if (owner != null && keys.containsKey(BANNED_DISCORD + owner)) return SabiAuth.Result.BANNED;
         String known = keys.getProperty(id(name));
         if (presented.equals(known)) return SabiAuth.Result.OK;
         if (requireDiscord) return SabiAuth.Result.NEEDS_LINK;
@@ -71,10 +76,12 @@ public final class KeyStore {
      */
     public synchronized Link enroll(String name, byte[] publicKey, String discordId) throws IOException {
         String owner = discordOf(name);
+        if (keys.containsKey(BANNED_DISCORD + discordId)) return Link.BANNED;
         if (owner != null && !owner.equals(discordId)) return Link.OTHER_OWNER;
         if (owner == null && hasKey(name)) return Link.NEEDS_OLD_KEY;
         keys.setProperty(id(name), Base64.getEncoder().encodeToString(publicKey));
         keys.setProperty(DISCORD + id(name), discordId);
+        keys.setProperty(CHECKED + id(name), Long.toString(today()));
         save();
         return Link.OK;
     }
@@ -82,11 +89,24 @@ public final class KeyStore {
     /** Link a name to a Discord account; only for a player already in the game with their registered key. */
     public synchronized Link link(String name, String discordId) throws IOException {
         String owner = discordOf(name);
+        if (keys.containsKey(BANNED_DISCORD + discordId)) return Link.BANNED;
         if (owner != null && !owner.equals(discordId)) return Link.OTHER_OWNER;
         keys.setProperty(DISCORD + id(name), discordId);
+        keys.setProperty(CHECKED + id(name), Long.toString(today()));
         save();
         return Link.OK;
     }
+
+    /** Days since Discord last vouched for the name (enroll or link); Long.MAX_VALUE if never recorded. */
+    public synchronized long daysSinceCheck(String name) {
+        try {
+            return today() - Long.parseLong(keys.getProperty(CHECKED + id(name), ""));
+        } catch (NumberFormatException e) {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    private static long today() { return System.currentTimeMillis() / 86_400_000L; }
 
     /** Admin: forget the name's Discord owner. @return false if it had none */
     public synchronized boolean unlink(String name) throws IOException {
@@ -109,24 +129,27 @@ public final class KeyStore {
     }
 
     /**
-     * Admin: ban the key registered for this name. The name stays bound to the banned key, so the player
-     * can't just register a fresh key under it; the key is refused under any other name too.
-     * @return false if the name has no key
+     * Admin: ban the key registered for this name and its Discord owner. The name stays bound to the banned key,
+     * so the player can't just register a fresh key under it; the key is refused under any other name too, and
+     * the Discord account can't vouch for another name (nor log in under its other names).
+     * @return false if the name has neither key nor owner
      */
     public synchronized boolean ban(String name) throws IOException {
-        String key = keys.getProperty(id(name));
-        if (key == null) return false;
-        keys.setProperty(BANNED + key, name);
+        String key = keys.getProperty(id(name)), owner = discordOf(name);
+        if (key == null && owner == null) return false;
+        if (key != null) keys.setProperty(BANNED + key, name);
+        if (owner != null) keys.setProperty(BANNED_DISCORD + owner, name);
         save();
         return true;
     }
 
-    /** Admin: lift the ban on the key registered for this name. @return false if it wasn't banned */
+    /** Admin: lift the bans on the name's key and its Discord owner. @return false if neither was banned */
     public synchronized boolean unban(String name) throws IOException {
-        String key = keys.getProperty(id(name));
-        if (key == null || keys.remove(BANNED + key) == null) return false;
-        save();
-        return true;
+        String key = keys.getProperty(id(name)), owner = discordOf(name);
+        boolean was = key != null && keys.remove(BANNED + key) != null;
+        was |= owner != null && keys.remove(BANNED_DISCORD + owner) != null;
+        if (was) save();
+        return was;
     }
 
     private void save() throws IOException {

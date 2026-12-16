@@ -31,8 +31,8 @@ public final class SabiAuthCommands {
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher, AuthServer auth) {
         dispatcher.register(Commands.literal("sabiauth").requires(s -> s.hasPermission(Commands.LEVEL_ADMINS))
                 .then(playerAction("reset", auth::reset, false, "Key of %s reset.", "%s has no registered key."))
-                .then(playerAction("ban", auth::ban, true, "Key of %s banned.", "%s has no registered key."))
-                .then(playerAction("unban", auth::unban, false, "Key of %s unbanned.", "Key of %s is not banned."))
+                .then(playerAction("ban", auth::ban, true, "%s banned (key and Discord account).", "%s has no key or Discord account."))
+                .then(playerAction("unban", auth::unban, false, "%s unbanned.", "%s is not banned."))
                 .then(playerAction("unlink", auth::unlink, false, "%s unlinked from Discord.", "%s is not linked."))
                 .then(playerAction("approve", auth::approve, false, "%s let in without Discord.", "%s is not waiting."))
                 .then(playerAction("deny", auth::deny, false, "%s turned away.", "%s is not waiting."))

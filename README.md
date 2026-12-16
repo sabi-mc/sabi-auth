@@ -34,13 +34,13 @@
 | Команда | Що робить |
 |---|---|
 | `/sabiauth reset <нік>` | забути ключ (гравець загубив його) |
-| `/sabiauth ban <нік>` / `unban` | бан ключа (кікає онлайн; ключ не пройде під жодним ніком) |
+| `/sabiauth ban <нік>` / `unban` | бан ключа й Discord-акаунта (кікає онлайн; ключ не пройде під жодним ніком, а Discord не підтвердить інший нік) |
 | `/sabiauth unlink <нік>` | відв'язати нік від Discord |
 | `/sabiauth pending` | хто чекає з кодом: `Pending: нік=код;` |
 | `/sabiauth approve <нік>` / `deny` | пустити / відхилити того, хто чекає, без Discord |
 | `/sabiauth redeem <код> <discordId>` | для бота: підтвердити код |
 | `/sabiauth config` | поточні налаштування одним рядком |
-| `/sabiauth config <ключ> <значення>` | змінити й застосувати одразу: `requireDiscord`, `language` (`en`/`uk`), `discordGuildId`, `discordClientId`, `discordRedirect`, `serverAddresses`, `discordBot` (`true` — є бот Sabi, гравцям показується його `/link`) (`default` — значення за замовчуванням) |
+| `/sabiauth config <ключ> <значення>` | змінити й застосувати одразу: `requireDiscord`, `language` (`en`/`uk`), `discordGuildId`, `discordClientId`, `discordRedirect`, `serverAddresses` (порожньо: перша публічна адреса, через яку зайшли, запишеться сама), `discordRecheckDays` (раз на скільки днів перевіряти, що гравець ще на Discord-сервері; `0` — ніколи), `discordBot` (`true` — є бот Sabi, гравцям показується його `/link`) (`default` — значення за замовчуванням) |
 
 ## Збірка
 

@@ -90,6 +90,7 @@ public final class SelfCheck {
         assert reloaded.link("Taras", "444") == KeyStore.Link.OTHER_OWNER;
         assert reloaded.enroll("Taras", pub, "333") == KeyStore.Link.OK;     // now the owner can add a new key
         assert reloaded.check("Taras", pub, true) == OK;
+        assert reloaded.daysSinceCheck("Taras") == 0 && reloaded.daysSinceCheck("Nobody") == Long.MAX_VALUE;
         assert "111".equals(new KeyStore(storeFile).discordOf("Newbie"));    // persisted
 
         // admin tools
@@ -97,7 +98,22 @@ public final class SelfCheck {
         reloaded.register("Admin", pub);
         assert reloaded.check("Admin", pub, true) == OK && reloaded.discordOf("Admin") == null;
 
-        authServer(dir.resolve("srv"), me);
+        // ban hits the Discord owner too: a fresh key under a new name can't get in with that account
+        assert reloaded.ban("Newbie");
+        assert reloaded.check("Newbie", otherPub, true) == BANNED;
+        assert reloaded.enroll("Alt2", SabiAuth.loadOrCreateKey(dir.resolve("alt2/key")).getPublic().getEncoded(), "111") == KeyStore.Link.BANNED;
+        assert reloaded.link("Admin", "111") == KeyStore.Link.BANNED && reloaded.discordOf("Admin") == null;
+        assert reloaded.unban("Newbie") && !reloaded.unban("Newbie");
+        assert reloaded.check("Newbie", otherPub, true) == OK;
+        assert reloaded.reset("Taras") && !reloaded.ban("Taras");   // no key, no owner: nothing to ban
+
+        // addresses learned on first use: public ones only
+        for (String local : new String[] {"localhost", "127.0.0.1", "192.168.0.9", "10.1.2.3", "172.20.0.1", "100.101.102.103",
+                "::1", "fd7a:115c::1", "homeserver", "pc.lan"}) assert AuthServer.isLocal(local) : local;
+        for (String pub2 : new String[] {"play.example.com", "203.0.113.7", "100.200.1.1", "172.32.0.1", "2001:db8::1"})
+            assert !AuthServer.isLocal(pub2) : pub2;
+
+        authServer(dir.resolve("mc"), me);
         System.out.println("SelfCheck OK");
     }
 
@@ -123,11 +139,23 @@ public final class SelfCheck {
         srv.onResponse(c, key.getPublic().getEncoded(), host, SabiAuth.sign(key.getPrivate(), c.name(), SabiAuth.host(host), nonce));
     }
 
-    static void authServer(Path dir, KeyPair key) throws Exception {
+    /** {@code server}: the Minecraft server's folder (ops.json); the mod's config lives in config/sabiauth. */
+    static void authServer(Path server, KeyPair key) throws Exception {
+        Path dir = server.resolve("config/sabiauth");
+        Files.createDirectories(dir);
+        Files.writeString(server.resolve("ops.json"), "[{\"uuid\":\"x\",\"name\":\"Dave\",\"level\":4}]");
+        // Erin: linked before 0.9, so no record of when Discord last vouched for her
+        KeyPair erinKey = SabiAuth.loadOrCreateKey(dir.resolve("erin.key"));
+        Files.writeString(dir.resolve("keys.properties"), "erin=" + java.util.Base64.getEncoder().encodeToString(
+                erinKey.getPublic().getEncoded()) + "\ndiscord.erin=999999999999999999\n");
         AuthServer srv = new AuthServer(dir);
         Fake a = new Fake("Alice");
+        login(srv, a, key, "192.168.0.9:25565");
+        assert a.last().equals("pass") && srv.config().contains("serverAddresses=;");   // TOFU; a LAN address isn't learned
+        a = new Fake("Alice");
         login(srv, a, key, "play.example.com:25565");
-        assert a.last().equals("pass");                                   // TOFU by default
+        assert a.last().equals("pass") && srv.config().contains("serverAddresses=play.example.com;") : srv.config();
+        srv.setConfig("serverAddresses", "default", "test");
         Fake replay = new Fake("Alice");
         srv.onResponse(replay, key.getPublic().getEncoded(), "x", new byte[64]);   // no challenge sent: refused
         assert replay.last().startsWith("kick");
@@ -172,6 +200,27 @@ public final class SelfCheck {
         assert srv.redeem(code, "123456789012345678").equals("OK joined Bob") && bob.last().equals("pass");
         assert srv.pending().equals("Pending:");
 
+        // banned Bob can't come back under a new name with the same Discord account
+        assert srv.ban("Bob");
+        Fake bobby = new Fake("Bobby");
+        login(srv, bobby, SabiAuth.loadOrCreateKey(dir.resolve("bobby.key")), "play.example.com");
+        String bobbyCode = srv.pending().replaceAll(".*Bobby=(\\d{6});.*", "$1");
+        assert srv.redeem(bobbyCode, "123456789012345678").equals("ERR banned Bobby") : srv.pending();
+        srv.onDisconnect(bobby);
+        Fake bobBanned = new Fake("Bob");
+        login(srv, bobBanned, bobKey, "play.example.com");
+        assert bobBanned.last().startsWith("kick You're banned") : bobBanned.log;
+        assert srv.unban("Bob");
+
+        // an operator's name nobody owns yet: Discord can't claim it, only an admin
+        KeyPair daveKey = SabiAuth.loadOrCreateKey(dir.resolve("dave.key"));
+        Fake dave = new Fake("Dave");
+        login(srv, dave, daveKey, "play.example.com");
+        assert dave.last().startsWith("wait This name is a server operator's") : dave.log;
+        String daveCode = srv.pending().replaceAll(".*Dave=(\\d{6});.*", "$1");
+        assert srv.redeem(daveCode, "123456789012345679").equals("ERR admin-only Dave");
+        assert srv.approve("Dave") && dave.last().equals("pass");
+
         // one-click: a Discord login made for another server is refused before any request to Discord
         srv.setConfig("discordGuildId", "123456789012345678", "test");
         KeyPair carolKey = SabiAuth.loadOrCreateKey(dir.resolve("carol.key"));
@@ -181,6 +230,19 @@ public final class SelfCheck {
         srv.onDiscordCode(carol, state, "abc", "x".repeat(32) + "." + SabiAuth.hostTag("evil.example"), Runnable::run);
         assert carol.last().startsWith("kick") : carol.log;
         assert srv.pending().equals("Pending:");
+
+        // linked players: Discord re-checks membership every discordRecheckDays (Bob: checked today; Erin: never)
+        Fake bobAgain = new Fake("Bob");
+        login(srv, bobAgain, bobKey, "play.example.com");
+        assert bobAgain.last().equals("pass") : bobAgain.log;
+        Fake erin = new Fake("Erin");
+        login(srv, erin, erinKey, "play.example.com");
+        assert erin.log.get(0).startsWith("wait Checking in your browser") && erin.last().startsWith("discord ") : erin.log;
+        srv.onDisconnect(erin);
+        srv.setConfig("discordRecheckDays", "0", "test");
+        Fake erinOff = new Fake("Erin");
+        login(srv, erinOff, erinKey, "play.example.com");
+        assert erinOff.last().equals("pass") : erinOff.log;
 
         // old player (Alice: key, no Discord) links once in the browser on the connect screen
         Fake alice = new Fake("Alice");

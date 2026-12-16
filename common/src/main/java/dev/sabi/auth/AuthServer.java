@@ -19,6 +19,8 @@ import java.util.TreeMap;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -57,6 +59,8 @@ public final class AuthServer {
             // the Sabi Discord bot runs for this server: players are also told about its /link
             "discordBot", "true|false",
             "language", "en|uk",
+            // days between Discord membership re-checks of a linked player on join; 0: never
+            "discordRecheckDays", "\\d{1,3}",
             "discordGuildId", "\\d{15,21}",
             // "default": the shared "Sabi" app and its redirect
             "discordClientId", "default|\\d{15,21}",
@@ -84,6 +88,7 @@ public final class AuthServer {
     // Re-read by /sabiauth config at runtime: volatile.
     private volatile boolean requireDiscord;
     private volatile boolean bot;                         // the Sabi bot serves /link for this server
+    private volatile int recheckDays;                     // 0: a linked player's Discord membership isn't re-checked
     private volatile DiscordOAuth discord;               // null: no one-click login, codes only
     private volatile Set<String> addresses = Set.of();   // empty: any address (no relay protection)
     /** Addresses players with known keys came in through lately: a hint for filling in serverAddresses. */
@@ -145,6 +150,7 @@ public final class AuthServer {
             return;
         }
         LOG.info("Sabi Auth: {} -> {} via {}", name, result, host);
+        if (addresses.isEmpty() && (result == SabiAuth.Result.OK || result == SabiAuth.Result.REGISTERED)) learnAddress(host);
         if (result == SabiAuth.Result.OK) synchronized (seen) {
             seen.remove(host);
             seen.add(host);
@@ -152,8 +158,11 @@ public final class AuthServer {
         }
         switch (result) {
             case OK -> {
-                // An old player (key, no Discord yet): link once in the browser. A client that can't, joins as before.
-                if (requireDiscord && discord != null && c.canDiscordLogin() && store.discordOf(name) == null) {
+                // An old player (key, no Discord yet): link once in the browser. A linked one: every recheckDays, Discord
+                // confirms they're still on the server. A client that can't, joins as before.
+                String owner = store.discordOf(name);
+                boolean stale = owner != null && recheckDays > 0 && store.daysSinceCheck(name) >= recheckDays;
+                if (requireDiscord && discord != null && c.canDiscordLogin() && (owner == null || stale)) {
                     hold(c, name, host, publicKey, true);
                 } else c.pass();
             }
@@ -198,13 +207,19 @@ public final class AuthServer {
             return;
         }
         DiscordOAuth discord = this.discord;
-        boolean oneClick = discord != null && c.canDiscordLogin();
+        boolean adminOnly = adminOnly(name, old);
+        boolean oneClick = discord != null && c.canDiscordLogin() && !adminOnly;
         String state = oneClick ? newState() : null;
         String code = newCode(new Code(name, key, c, ip, System.currentTimeMillis() + HOLD_MS, state, host, old));
         if (oneClick) {
-            c.waiting((old ? Lang.t("Link your name to Discord in your browser (once)", "Прив'яжи нік до Discord у браузері (один раз)")
-                    : Lang.t("Confirm the login in your browser (Discord)", "Підтверди вхід у браузері (Discord)")) + orBot(code));
+            c.waiting((!old ? Lang.t("Confirm the login in your browser (Discord)", "Підтверди вхід у браузері (Discord)")
+                    : store.discordOf(name) == null ? Lang.t("Link your name to Discord in your browser (once)", "Прив'яжи нік до Discord у браузері (один раз)")
+                    : Lang.t("Checking in your browser that you're still on the Discord server", "Перевіряю в браузері, чи ти ще на Discord-сервері"))
+                    + orBot(code));
             c.discordLogin(discord.clientId, discord.redirect, state);
+        } else if (adminOnly) {
+            c.waiting(Lang.t("This name is a server operator's: its first login needs an admin. ",
+                    "Цей нік належить оператору сервера: перший вхід має пустити адмін. ") + askAdmin(name));
         } else if (bot) {
             c.waiting(Lang.t("Code: " + code + "  ·  message the Sabi bot in Discord: /link " + code,
                     "Код: " + code + "  ·  напиши боту Sabi в Discord: /link " + code));
@@ -268,7 +283,10 @@ public final class AuthServer {
                 return;
             }
             LOG.info("Sabi Auth: Discord login by {} -> {}", id, result);
-            if (result.startsWith("ERR other-owner")) {
+            if (result.startsWith("ERR banned")) {
+                codes.remove(code, x);
+                c.kick(banned());
+            } else if (result.startsWith("ERR other-owner")) {
                 codes.remove(code, x);
                 c.kick(Lang.t("This name is linked to another Discord account.", "Цей нік прив'язаний до іншого Discord-акаунта."));
             } else if (result.startsWith("ERR")) {
@@ -339,12 +357,17 @@ public final class AuthServer {
 
     /** Discord account {@code discordId} vouches for code {@code code}. */
     private String confirm(String code, Code c, String discordId) throws IOException {
+        if (c.conn() != null && adminOnly(c.name(), c.old())) return "ERR admin-only " + c.name();
         KeyStore.Link link = c.conn() != null && !c.old() ? store.enroll(c.name(), c.key(), discordId) : store.link(c.name(), discordId);
         if (link == KeyStore.Link.OK && codes.remove(code, c)) {
             if (c.conn() != null) c.conn().pass();
             return (c.conn() != null ? "OK joined " : "OK linked ") + c.name();
         }
-        return "ERR " + (link == KeyStore.Link.OTHER_OWNER ? "other-owner " : "old-key ") + c.name();
+        return "ERR " + switch (link) {
+            case BANNED -> "banned ";
+            case OTHER_OWNER -> "other-owner ";
+            default -> "old-key ";
+        } + c.name();
     }
 
     /** "Config: requireDiscord=…; discordClientId=…; …; serverAddresses=…; seenAddresses=…;" (empty = default). */
@@ -352,6 +375,7 @@ public final class AuthServer {
         Properties cfg = loadConfig(configDir.resolve("config.properties"));
         return "Config: requireDiscord=" + requireDiscord
                 + "; discordBot=" + bot
+                + "; discordRecheckDays=" + recheckDays
                 + "; language=" + Lang.t("en", "uk")
                 + "; discordClientId=" + cfg.getProperty("discordClientId", "").trim()
                 + "; discordGuildId=" + cfg.getProperty("discordGuildId", "").trim()
@@ -376,7 +400,53 @@ public final class AuthServer {
     // ---------------------------------------------------------------- internals
 
     /** Also the kick for a player banned while online. */
-    public static String banned() { return Lang.t("Your Sabi Auth key is banned.", "Твій ключ Sabi Auth забанено."); }
+    public static String banned() { return Lang.t("You're banned on this server (Sabi Auth).", "Тебе забанено на цьому сервері (Sabi Auth)."); }
+
+    /**
+     * A name in ops.json that no Discord account owns yet: whoever reaches Discord first must not take an
+     * operator's name (offline-mode op rights follow the name), so only an admin's approve lets it in.
+     */
+    private boolean adminOnly(String name, boolean old) {
+        if (old || store.discordOf(name) != null) return false;
+        Path ops = configDir.toAbsolutePath().getParent().getParent().resolve("ops.json");   // <server>/config/sabiauth
+        try (Reader r = Files.newBufferedReader(ops)) {
+            for (JsonElement op : JsonParser.parseReader(r).getAsJsonArray()) {
+                if (name.equalsIgnoreCase(op.getAsJsonObject().get("name").getAsString())) return true;
+            }
+        } catch (IOException | RuntimeException e) {
+            // no ops.json, or unreadable: nobody is an op
+        }
+        return false;
+    }
+
+    /**
+     * No serverAddresses yet: the first public address a player gets in through becomes it, so another server
+     * can't relay logins here (trust on first use, like keys). Local addresses (LAN, Tailscale, localhost) aren't
+     * learned: the owner testing at home mustn't lock everyone else out.
+     */
+    private void learnAddress(String host) {
+        if (isLocal(host)) return;
+        try {
+            setProperty(configDir.resolve("config.properties"), "serverAddresses", host);
+            reloadConfig();
+            LOG.warn("Sabi Auth: serverAddresses set to '{}' (the first address players joined through). Logins signed "
+                    + "for other addresses are refused now; add yours: /sabiauth config serverAddresses {},<other>", host, host);
+        } catch (IOException e) {
+            LOG.error("Sabi Auth: can't save serverAddresses", e);
+        }
+    }
+
+    /** localhost, names without a dot, and private, loopback, link-local or CGNAT (Tailscale) IP literals. */
+    static boolean isLocal(String host) {
+        if (!host.contains(".") && !host.contains(":")) return true;
+        if (host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".home.arpa") || host.endsWith(".ts.net")) return true;
+        if (host.contains(":")) return host.equals("::1") || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd");
+        String[] p = host.split("\\.");
+        if (p.length != 4 || !host.matches("[0-9.]+")) return false;   // a domain name
+        int a = Integer.parseInt(p[0]), b = Integer.parseInt(p[1]);
+        return a == 10 || a == 127 || a == 0 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31)
+                || (a == 169 && b == 254) || (a == 100 && b >= 64 && b <= 127);
+    }
 
     /** " · or message the Sabi bot: /link CODE" when the bot runs for this server. */
     private String orBot(String code) {
@@ -417,6 +487,8 @@ public final class AuthServer {
         Properties cfg = loadConfig(configDir.resolve("config.properties"));
         boolean require = Boolean.parseBoolean(cfg.getProperty("requireDiscord"));
         bot = Boolean.parseBoolean(cfg.getProperty("discordBot", "").trim());
+        String days = cfg.getProperty("discordRecheckDays", "").trim();
+        recheckDays = days.matches("\\d{1,3}") ? Integer.parseInt(days) : 7;
         Lang.set(cfg.getProperty("language", "en").trim());
         discord = require ? DiscordOAuth.load(cfg) : null;
         Set<String> a = new LinkedHashSet<>();
@@ -474,6 +546,9 @@ public final class AuthServer {
                     requireDiscord=false
                     # true: the Sabi Discord bot runs for this server, so players are also told about its /link.
                     discordBot=false
+                    # With requireDiscord=true: every this many days a linked player's join checks in the browser
+                    # (no click) that they're still on your Discord server. 0 = never.
+                    discordRecheckDays=7
                     # Language of what players see (kick reasons, the connect screen, chat): en or uk.
                     language=en
                     # With requireDiscord=true: log in with Discord in one click (OAuth2 with PKCE, no secrets).
@@ -486,8 +561,9 @@ public final class AuthServer {
                     discordRedirect=
                     # Addresses players connect with (domain or IP, comma-separated; port not needed), e.g.
                     # play.example.com,203.0.113.7. Logins signed for any other address are refused: another server
-                    # can't pass a player's login on to this one. Empty = not checked. /sabiauth config shows the
-                    # addresses players actually used as seenAddresses.
+                    # can't pass a player's login on to this one. Empty: the first public address a player joins
+                    # through is written here (LAN, localhost and Tailscale addresses aren't). /sabiauth config shows
+                    # the addresses players actually used as seenAddresses.
                     serverAddresses=
                     """);
         }

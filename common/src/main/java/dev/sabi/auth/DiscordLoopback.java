@@ -133,8 +133,8 @@ public final class DiscordLoopback {
                         reply(s.getOutputStream(), "302 Found", authorize(login, challenge, "consent").toString(), "");
                         continue;
                     }
-                    reply(s.getOutputStream(), "200 OK", null, "Cancelled. Give the code from the game screen to the server's bot or ask an admin.<br>"
-                            + "Скасовано. Можна ввести код з екрана гри боту сервера або попросити адміна.");
+                    reply(s.getOutputStream(), "200 OK", null, "Cancelled. Join the server again to retry, or ask its admin.<br>"
+                            + "Скасовано. Зайди на сервер ще раз або попроси адміна.");
                 } else {
                     reply(s.getOutputStream(), "200 OK", null, "Done! Go back to the game.<br>Готово! Повертайся в гру.");
                     sink.send(login.state(), code, verifier);

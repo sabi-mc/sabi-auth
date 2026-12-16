@@ -9,3 +9,4 @@ out/
 .vscode/
 *.secret
 logs/
+run-client-*/

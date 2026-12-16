@@ -109,7 +109,8 @@ public final class SelfCheck {
         @Override public String name() { return name; }
         @Override public String ip() { return "10.0.0.1"; }
         @Override public boolean canWait() { return true; }
-        @Override public boolean canDiscordLogin() { return true; }
+        boolean oneClick = true;
+        @Override public boolean canDiscordLogin() { return oneClick; }
         @Override public void waiting(String text) { log.add("wait " + text); }
         @Override public void discordLogin(String clientId, String redirect, String state) { log.add("discord " + state); }
         @Override public void pass() { log.add("pass"); }
@@ -150,9 +151,18 @@ public final class SelfCheck {
         login(srv, direct, key, "play.example.com");
         assert direct.last().equals("pass");
 
-        // Discord mode: a new key waits with a code; the bot's redeem lets it in
+        // Discord mode without the bot: a new key waits for an admin, no /link anywhere
         srv.setConfig("requireDiscord", "true", "test");
         KeyPair bobKey = SabiAuth.loadOrCreateKey(dir.resolve("bob.key"));
+        Fake bob0 = new Fake("Bob");
+        login(srv, bob0, bobKey, "play.example.com");
+        assert bob0.last().equals("wait ask an admin to let you in: /sabiauth approve Bob") : bob0.log;
+        srv.onDisconnect(bob0);
+        assert srv.pending().equals("Pending:") && srv.linkCode("Alice") == null;
+
+        // with the bot: a new key waits with a code; the bot's redeem lets it in
+        assert srv.setConfig("discordBot", "true", "test").contains("discordBot=true;");
+        assert srv.linkCode("Alice") != null;                             // old player: chat code for the bot
         Fake bob = new Fake("Bob");
         login(srv, bob, bobKey, "play.example.com");
         assert bob.last().startsWith("wait Code: ");
@@ -171,5 +181,19 @@ public final class SelfCheck {
         srv.onDiscordCode(carol, state, "abc", "x".repeat(32) + "." + SabiAuth.hostTag("evil.example"), Runnable::run);
         assert carol.last().startsWith("kick") : carol.log;
         assert srv.pending().equals("Pending:");
+
+        // old player (Alice: key, no Discord) links once in the browser on the connect screen
+        Fake alice = new Fake("Alice");
+        login(srv, alice, key, "play.example.com");
+        assert alice.log.get(0).startsWith("wait Link your name to Discord") && alice.last().startsWith("discord ") : alice.log;
+        assert srv.pending().contains(" Alice=");
+        assert srv.approve("Alice") && alice.last().equals("pass");       // admin override still works
+        Fake aliceOldClient = new Fake("Alice");
+        aliceOldClient.oneClick = false;
+        login(srv, aliceOldClient, key, "play.example.com");
+        assert aliceOldClient.last().equals("pass");                      // a client without one-click joins as before
+        Fake thief = new Fake("Alice");
+        login(srv, thief, carolKey, "play.example.com");
+        assert thief.last().startsWith("kick") && thief.last().contains("Join once from your old game") : thief.log;
     }
 }

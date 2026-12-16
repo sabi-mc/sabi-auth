@@ -99,11 +99,13 @@ to turn them away.
 
 ### Players who joined before you turned Discord on
 
-Their names still have keys, but those names aren't tied to Discord yet. They can keep playing from the same game.
-If one of them moves to a new PC, they're kicked with “This name already has a key but isn't linked to Discord
-yet”. Run `/sabiauth reset <name>` and their next join goes through Discord.
+Their names have keys, but those names aren't tied to Discord yet. On their next join the browser opens Discord's
+page once, like for a new player, and the name gets linked. Until then a name is protected only by its key: if one
+of them moves to a new PC first, they're kicked with “This name already has a key but isn't linked to Discord yet”.
+They can join once from the old game to link, or you run `/sabiauth reset <name>` and their next join goes through
+Discord.
 
-To avoid this altogether, turn Discord mode on before anyone joins.
+Players with a Sabi Auth older than 0.9 just join and stay unlinked until they update.
 
 ---
 
@@ -136,6 +138,7 @@ file, so they apply without a restart.
 | `serverAddresses` | empty | Addresses players connect with, comma-separated. Empty means not checked. |
 | `discordClientId` | empty | Leave empty to use the shared “Sabi” Discord app. See below. |
 | `discordRedirect` | empty | Only with your own Discord app. See below. |
+| `discordBot` | `false` | `true` only if the Sabi Discord bot runs for your server: players are then also told to send its `/link` a code. |
 
 ### Your own Discord app (optional)
 

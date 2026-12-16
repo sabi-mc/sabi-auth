@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security hole
+    url: https://github.com/sabi-mc/sabi-auth/security/advisories/new
+    about: Report it privately, not in a public issue.
+  - name: Setup guide
+    url: https://github.com/sabi-mc/sabi-auth/blob/main/docs/SETUP.md
+    about: Every setting, and what to do about each kick message.

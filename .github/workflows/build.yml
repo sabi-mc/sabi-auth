@@ -1,0 +1,32 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # NeoForge needs 21, Forge and Fabric 1.20.1 need 17, Fabric 26.x and Gradle itself run on 25 (the last one is JAVA_HOME).
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: |
+            17
+            21
+            25
+      - uses: gradle/actions/setup-gradle@v6
+      - name: NeoForge and Forge (build, SelfCheck)
+        run: ./gradlew build check -Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64,JAVA_HOME_21_X64,JAVA_HOME_25_X64
+      - name: Fabric, every version (Stonecutter)
+        working-directory: fabric
+        run: ./gradlew build -Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64,JAVA_HOME_21_X64,JAVA_HOME_25_X64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sabi-auth-jars
+          path: |
+            neoforge/build/libs/*.jar
+            forge/build/libs/*.jar
+            fabric/versions/*/build/libs/*.jar

@@ -1,0 +1,53 @@
+name: Bug report
+description: Something doesn't work as the setup guide says.
+labels: [bug]
+body:
+  - type: dropdown
+    id: loader
+    attributes:
+      label: Loader and Minecraft version
+      options:
+        - Fabric 1.20.1
+        - Fabric 1.21.1
+        - Fabric 1.21.11
+        - Fabric 26.2
+        - NeoForge 1.21.1
+        - Forge 1.20.1
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Sabi Auth version
+      description: On the server and on the client, if they differ.
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options:
+        - Basic (requireDiscord=false)
+        - With Discord (requireDiscord=true)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and the exact kick message or connect-screen text.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Server log
+      description: The `Sabi Auth:` lines around the failed join. Remove IP addresses if you like.
+      render: text
+  - type: textarea
+    id: config
+    attributes:
+      label: Settings
+      description: The output of `/sabiauth config` (hide addresses you would rather not show).
+      render: text

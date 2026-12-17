@@ -36,7 +36,7 @@ Release channel: Release.
 
 ## Description
 
-**Passwordless login for offline-mode (cracked) servers.** No `/register`, no `/login`, no passwords to leak.
+**Passwordless login for offline-mode servers.** No `/register`, no `/login`, no passwords to leak.
 
 In `online-mode=false` Minecraft doesn't encrypt traffic, so `/login <password>` crosses the network in plain text.
 Sabi Auth uses keys instead, the same idea as SSH.

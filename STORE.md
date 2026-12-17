@@ -1,36 +1,39 @@
-# Modrinth listing
+# CurseForge listing
 
-The project page's fields, then the description to paste (everything under “Description”).
+The project's fields, the files to upload, then the description to paste (everything under "Description").
+Create the project at authors.curseforge.com → Minecraft → Mods.
 
 ## Fields
 
 | Field | Value |
 |---|---|
 | Name | Sabi Auth |
-| Slug | `sabi-auth` |
-| Summary | Passwordless login for offline-mode servers. Every join is an Ed25519 challenge-response; a new device is approved with one click in Discord. No passwords, no telemetry. |
-| Categories | Management, Utility, Social |
-| Environment | Client: required · Server: required |
-| License | MPL-2.0 |
+| Summary | Passwordless login for offline-mode servers: Ed25519 keys instead of passwords, new devices approved in Discord. |
+| Main category | Server Utility |
+| Other categories | Utility & QoL |
+| License | Mozilla Public License 2.0 |
 | Source | `https://github.com/sabi-mc/sabi-auth` |
 | Issues | `https://github.com/sabi-mc/sabi-auth/issues` |
 | Wiki | `https://github.com/sabi-mc/sabi-auth/blob/main/docs/SETUP.md` |
-| Icon | `common/src/main/resources/assets/sabiauth/icon.png` |
+| Avatar | 400×400 PNG (CurseForge needs exactly that size; not WebP) |
+| Description type | Markdown |
 
-## Versions
+## Files
 
-One Modrinth version per jar, all with the same changelog (the GitHub release notes):
+One file per jar, all with the same changelog (the GitHub release notes). Upload the jars themselves: CurseForge
+doesn't allow links to downloads elsewhere.
 
-| File | Version number | Loaders | Game versions | Dependencies |
-|---|---|---|---|---|
-| `sabi-auth-X+fabric.1.20.1.jar` | `X+fabric.1.20.1` | Fabric | 1.20.1 | Fabric API (required) |
-| `sabi-auth-X+fabric.1.21.1.jar` | `X+fabric.1.21.1` | Fabric | 1.21.1 | Fabric API (required) |
-| `sabi-auth-X+fabric.1.21.11.jar` | `X+fabric.1.21.11` | Fabric | 1.21.11 | Fabric API (required) |
-| `sabi-auth-X+fabric.26.2.jar` | `X+fabric.26.2` | Fabric | 26.2 | Fabric API (required) |
-| `sabi-auth-X+neoforge.1.21.1.jar` | `X+neoforge.1.21.1` | NeoForge | 1.21.1 | — |
-| `sabi-auth-X+forge.1.20.1.jar` | `X+forge.1.20.1` | Forge | 1.20.1 | — |
+| File | Display name | Loader | Game versions | Environment | Java | Relations |
+|---|---|---|---|---|---|---|
+| `sabi-auth-X+fabric.1.20.1.jar` | `Sabi Auth X (Fabric 1.20.1)` | Fabric | 1.20.1 | Client, Server | 17 | Fabric API: required |
+| `sabi-auth-X+fabric.1.21.1.jar` | `Sabi Auth X (Fabric 1.21.1)` | Fabric | 1.21, 1.21.1 | Client, Server | 21 | Fabric API: required |
+| `sabi-auth-X+fabric.1.21.11.jar` | `Sabi Auth X (Fabric 1.21.11)` | Fabric | 1.21.11 | Client, Server | 21 | Fabric API: required |
+| `sabi-auth-X+fabric.26.2.jar` | `Sabi Auth X (Fabric 26.2)` | Fabric | 26.2 | Client, Server | 25 | Fabric API: required |
+| `sabi-auth-X+neoforge.1.21.1.jar` | `Sabi Auth X (NeoForge 1.21.1)` | NeoForge | 1.21.1 | Client, Server | 21 | — |
+| `sabi-auth-X+forge.1.20.1.jar` | `Sabi Auth X (Forge 1.20.1)` | Forge | 1.20.1 | Client, Server | 17 | — |
 
-Release channel: Release.
+Release type: Release. Describe the mod as what it does (secures `online-mode=false` servers against name
+theft); don't call those servers "cracked" or advertise the mod as a way to play without a licence.
 
 ---
 
